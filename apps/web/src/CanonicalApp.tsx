@@ -32,6 +32,10 @@ type Deployment = {
   container_port: number;
   healthcheck_path?: string;
   status: string;
+  runtime_paused?: boolean;
+  runtime_action_status?: string;
+  runtime_action_kind?: string;
+  runtime_action_error?: string;
   operation: "DEPLOY" | "ROLLBACK";
   source_commit_sha?: string;
   image_id?: string;
@@ -204,6 +208,10 @@ export default function CanonicalApp() {
   const onlineNodes = nodes.filter((item) => item.lifecycleStatus === "ACTIVE" && item.status === "ONLINE");
   const latestDeployment = deployments[0];
   const readyDeployment = deployments.find((item) => item.status === "READY");
+  const paused = Boolean(readyDeployment?.runtime_paused);
+  const lifecyclePending = readyDeployment?.runtime_action_status === "RUNNING";
+  const lifecycleNode = nodes.find((node) => node.id === readyDeployment?.node_id);
+  const lifecycleAvailable = lifecycleNode?.status === "ONLINE" && lifecycleNode.lifecycleStatus === "ACTIVE" && lifecycleNode.agentCapabilities?.includes("runtimeLifecycle");
   const observedDeployment = readyDeployment ?? latestDeployment;
   const activeDomain = domains.find((item) => item.status === "ACTIVE");
   const publicUrl = activeDomain ? `https://${activeDomain.hostname}` : "";
@@ -402,8 +410,17 @@ export default function CanonicalApp() {
     });
   }
 
+  async function changeRuntimeLifecycle() {
+    if (!readyDeployment || !lifecycleAvailable || lifecyclePending) return;
+    const action = paused ? "resume" : "pause";
+    if (!window.confirm(paused ? "Resume the retained revision? Available node memory will be checked." : "Pause this service? It will be unavailable until resumed. Its container, revision and data are retained.")) return;
+    await act(paused ? "Requesting resume…" : "Requesting pause…", async () => {
+      await jsonRequest(`/v0/deployments/${readyDeployment.id}/${action}`, { method: "POST" });
+      await refreshServiceScope();
+    });
+  }
   async function deploy(event: FormEvent) {
-    event.preventDefault(); if (!serviceId) return;
+    event.preventDefault(); if (!serviceId || paused || lifecyclePending) return;
     const buildArgs = Object.fromEntries(buildDrafts.filter((row) => row.key.trim()).map((row) => [row.key.trim(), row.value]));
     const conflicting = Object.keys(buildArgs).find((key) => secretRuntimeKeys.has(key));
     if (conflicting) { setMessage(`${conflicting} is a runtime secret and cannot be exposed as a build variable.`); return; }
@@ -503,7 +520,7 @@ export default function CanonicalApp() {
     </aside>
 
     <main className="cMain">
-      <header className="cHeader"><div><small>{workspace?.name ?? "No workspace"} / {project?.name ?? "No project"}</small><h1>{service?.name ?? "Rundea setup"}</h1></div><div className="cHeaderMeta">{service && <code>{shortId(service.id)}</code>}{readyDeployment && <Status value="READY"/>}</div></header>
+      <header className="cHeader"><div><small>{workspace?.name ?? "No workspace"} / {project?.name ?? "No project"}</small><h1>{service?.name ?? "Rundea setup"}</h1></div><div className="cHeaderMeta">{service && <code>{shortId(service.id)}</code>}{readyDeployment && <Status value={paused ? "PAUSED" : "READY"}/>}</div></header>
       {message && <div className="cNotice">{message}</div>}
 
       {!workspaceId && <section className="cPanel cSetup"><h2>Create your first workspace</h2><p>A workspace owns projects, services and nodes. Infrastructure is no longer global.</p><form onSubmit={createWorkspace}><input value={workspaceDraft} onChange={(e) => setWorkspaceDraft(e.target.value)} placeholder="Workspace name"/><button disabled={busy}>Create workspace</button></form></section>}
@@ -511,11 +528,11 @@ export default function CanonicalApp() {
       {projectId && !serviceId && <section className="cPanel cSetup"><h2>Create a service</h2><p>A service owns deployments, variables and domains through a stable UUID.</p><form onSubmit={createService}><input value={serviceDraft} onChange={(e) => setServiceDraft(e.target.value)} placeholder="Service name, e.g. api"/><button disabled={busy}>Create service</button></form></section>}
 
       {serviceId && section === "overview" && <div className="cGrid">
-        <section className="cPanel cHero"><div><small>Current state</small><h2>{readyDeployment ? "Service is live" : latestDeployment ? `Deployment ${latestDeployment.status.toLowerCase()}` : "Ready for first deploy"}</h2><p>{readyDeployment ? `Revision ${shortId(readyDeployment.source_commit_sha ?? readyDeployment.source_ref)} is serving on ${nodes.find((n) => n.id === readyDeployment.node_id)?.name ?? "workspace node"}.` : "Rundea will select an ONLINE workspace node and reserve infrastructure ports automatically."}</p>{readyDeployment && publicUrl && <div className="cLiveUrl"><span>Public URL</span><code>{publicUrl}</code></div>}{readyDeployment && !publicUrl && <div className="cLiveHint">Runtime is healthy internally. Add a domain to open this service from the browser.</div>}</div><div className="cHeroActions">{publicUrl && <><a className="cButton" href={publicUrl} target="_blank" rel="noreferrer">Open service</a><a className="cButton ghost" href={publicHealthUrl} target="_blank" rel="noreferrer">Health check</a><button className="ghost" onClick={() => void copyPublicUrl(publicUrl)}>Copy URL</button></>}{readyDeployment && !publicUrl && <button className="ghost" onClick={() => setSection("domains")}>Add public domain</button>}<button onClick={() => setSection("deploy")}>{readyDeployment ? "Deploy new revision" : "Deploy service"}</button></div></section>
+        <section className="cPanel cHero"><div><small>Current state</small><h2>{readyDeployment ? paused ? "Service is paused" : "Service is live" : latestDeployment ? `Deployment ${latestDeployment.status.toLowerCase()}` : "Ready for first deploy"}</h2><p>{readyDeployment ? `Revision ${shortId(readyDeployment.source_commit_sha ?? readyDeployment.source_ref)} ${paused ? "is retained on" : "is serving on"} ${nodes.find((n) => n.id === readyDeployment.node_id)?.name ?? "workspace node"}.` : "Rundea will select an ONLINE workspace node and reserve infrastructure ports automatically."}</p>{readyDeployment?.runtime_action_status === "FAILED" && ["PAUSE", "RESUME"].includes(readyDeployment.runtime_action_kind ?? "") && <p role="alert">{readyDeployment.runtime_action_error ?? "Runtime operation failed"}</p>}{readyDeployment && !paused && publicUrl && <div className="cLiveUrl"><span>Public URL</span><code>{publicUrl}</code></div>}{readyDeployment && !paused && !publicUrl && <div className="cLiveHint">Runtime is healthy internally. Add a domain to open this service from the browser.</div>}</div><div className="cHeroActions">{publicUrl && !paused && <><a className="cButton" href={publicUrl} target="_blank" rel="noreferrer">Open service</a><a className="cButton ghost" href={publicHealthUrl} target="_blank" rel="noreferrer">Health check</a><button className="ghost" onClick={() => void copyPublicUrl(publicUrl)}>Copy URL</button></>}{readyDeployment && !paused && !publicUrl && <button className="ghost" onClick={() => setSection("domains")}>Add public domain</button>}{readyDeployment && <button className="ghost" disabled={busy || lifecyclePending || !lifecycleAvailable} title={!lifecycleAvailable ? "Requires an updated ONLINE Rundea Agent" : undefined} onClick={() => void changeRuntimeLifecycle()}>{lifecyclePending ? `${readyDeployment.runtime_action_kind} in progress…` : paused ? "Resume service" : "Pause service"}</button>}<button disabled={paused || lifecyclePending} onClick={() => setSection("deploy")}>{readyDeployment ? "Deploy new revision" : "Deploy service"}</button></div></section>
         <section className="cPanel cStat"><small>Deployments</small><strong>{deployments.length}</strong><span>{latestDeployment ? `Latest: ${latestDeployment.status}` : "No revisions yet"}</span></section>
         <section className="cPanel cStat"><small>Runtime variables</small><strong>{runtimeVariables.length}</strong><span>{runtimeVariables.filter((v) => v.secret).length} encrypted secret(s)</span></section>
         <section className="cPanel cStat"><small>Domains</small><strong>{domains.length}</strong><span>{domains.filter((d) => d.status === "ACTIVE").length} active</span></section>
-        <section className="cPanel cWide"><div className="cPanelTitle"><h3>Recent revisions</h3><button className="ghost" onClick={() => void refreshServiceScope()}>Refresh</button></div>{deployments.length ? <div className="cTable">{deployments.slice(0, 8).map((row) => <div className="cRow" key={row.id}><div><strong>{shortId(row.source_commit_sha ?? row.source_ref)}</strong><small>{row.operation} · {formatDate(row.created_at)}</small></div><code>{nodes.find((n) => n.id === row.node_id)?.name ?? shortId(row.node_id)}</code><Status value={row.status}/></div>)}</div> : <Empty>No deployments yet.</Empty>}</section>
+        <section className="cPanel cWide"><div className="cPanelTitle"><h3>Recent revisions</h3><button className="ghost" onClick={() => void refreshServiceScope()}>Refresh</button></div>{deployments.length ? <div className="cTable">{deployments.slice(0, 8).map((row) => <div className="cRow" key={row.id}><div><strong>{shortId(row.source_commit_sha ?? row.source_ref)}</strong><small>{row.operation} · {formatDate(row.created_at)}</small></div><code>{nodes.find((n) => n.id === row.node_id)?.name ?? shortId(row.node_id)}</code><Status value={row.runtime_paused ? "PAUSED" : row.status}/></div>)}</div> : <Empty>No deployments yet.</Empty>}</section>
       </div>}
 
       {serviceId && section === "deploy" && <section className="cPanel"><div className="cPanelTitle"><div><h2>Deploy a revision</h2><p>No host port or infrastructure routing fields are exposed. Node selection defaults to Auto.</p></div></div><form className="cForm" onSubmit={deploy}>
@@ -527,7 +544,7 @@ export default function CanonicalApp() {
         <label>Dockerfile<input value={deployForm.dockerfile} onChange={(e) => setDeployForm({ ...deployForm, dockerfile: e.target.value })} placeholder="auto / Dockerfile"/></label>
         <label>Health path<input value={deployForm.healthcheckPath} onChange={(e) => setDeployForm({ ...deployForm, healthcheckPath: e.target.value })} placeholder="/health"/></label>
         <div className="span2 cSubsection"><div className="cPanelTitle"><div><h3>Build variables</h3><p>Public build-time values only. Never place passwords, tokens or runtime secrets here.</p></div><button type="button" className="ghost" onClick={() => setBuildDrafts((rows) => [...rows, { key: "", value: "" }])}>Add build variable</button></div>{buildDrafts.map((row, index) => <div className="cInline" key={index}><input value={row.key} onChange={(e) => setBuildDrafts((rows) => rows.map((item, i) => i === index ? { ...item, key: e.target.value } : item))} placeholder="NEXT_PUBLIC_API_URL"/><input value={row.value} onChange={(e) => setBuildDrafts((rows) => rows.map((item, i) => i === index ? { ...item, value: e.target.value } : item))} placeholder="value"/><button type="button" className="danger ghost" onClick={() => setBuildDrafts((rows) => rows.filter((_, i) => i !== index))}>Remove</button></div>)}</div>
-        <div className="span2 cActions"><button disabled={busy || !onlineNodes.length}>{onlineNodes.length ? "Deploy" : "No ONLINE workspace node"}</button></div>
+        <div className="span2 cActions"><button disabled={busy || paused || lifecyclePending || !onlineNodes.length}>{paused ? "Resume service before deploying" : onlineNodes.length ? "Deploy" : "No ONLINE workspace node"}</button></div>
       </form></section>}
 
       {serviceId && section === "variables" && <section className="cPanel"><div className="cPanelTitle"><div><h2>Runtime variables</h2><p>Runtime secrets are encrypted. Secret plaintext is never returned by the API after save.</p></div><button className="ghost" onClick={() => setRuntimeDrafts((rows) => [...rows, { key: "", value: "", secret: true }])}>Add variable</button></div>{runtimeVariables.length > 0 && <div className="cTable">{runtimeVariables.map((row) => <div className="cRow cVar" key={row.key}><div><strong>{row.key}</strong><small>{row.secret ? "Encrypted secret" : row.value ?? "Public runtime value"}</small></div><Status value={row.secret ? "SECRET" : "PUBLIC"}/><button className="danger ghost" onClick={() => void deleteVariable(row.key)}>Delete</button></div>)}</div>}<form onSubmit={saveRuntimeVariables}>{runtimeDrafts.map((row, index) => <div className="cInline" key={index}><input value={row.key} onChange={(e) => setRuntimeDrafts((rows) => rows.map((item, i) => i === index ? { ...item, key: e.target.value } : item))} placeholder="DATABASE_URL"/><input type={row.secret ? "password" : "text"} value={row.value} onChange={(e) => setRuntimeDrafts((rows) => rows.map((item, i) => i === index ? { ...item, value: e.target.value } : item))} placeholder="value"/><label className="cCheck"><input type="checkbox" checked={row.secret} onChange={(e) => setRuntimeDrafts((rows) => rows.map((item, i) => i === index ? { ...item, secret: e.target.checked } : item))}/>Secret</label><button type="button" className="danger ghost" onClick={() => setRuntimeDrafts((rows) => rows.filter((_, i) => i !== index))}>Remove</button></div>)}{runtimeDrafts.length > 0 && <div className="cActions"><button disabled={busy}>Save runtime variables</button></div>}</form>{!runtimeVariables.length && !runtimeDrafts.length && <Empty>No runtime variables configured.</Empty>}</section>}

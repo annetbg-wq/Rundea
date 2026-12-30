@@ -114,10 +114,13 @@ export type CleanupNodeCommand = {
   actionId: string;
 };
 
+export type LifecycleCommand = { type: "pause" | "resume"; actionId: string; deploymentId: string };
+
 export type AgentCommand =
   | DeployCommand
   | RollbackCommand
   | RestartCommand
+  | LifecycleCommand
   | QualifyNodeCommand
   | ReconcileIngressCommand
   | UpdateAgentCommand
@@ -147,6 +150,7 @@ export type AgentEvent =
   | { type: "artifact"; deploymentId: string; sourceCommitSha: string; imageId: string; healthcheckPath: string }
   | { type: "log"; deploymentId: string; stream: "build" | "runtime" | "system"; message: string; at: string }
   | { type: "runtimeRecovered"; deploymentId: string; containerId: string; at: string }
+  | { type: "runtimeLifecycle"; deploymentId: string; paused: boolean; at: string }
   | {
       type: "metric";
       deploymentId: string;
@@ -183,7 +187,7 @@ export type AgentEvent =
       type: "runtimeAction";
       actionId: string;
       deploymentId: string;
-      kind: "RESTART";
+      kind: "RESTART" | "PAUSE" | "RESUME";
       ok: boolean;
       error?: string;
       completedAt: string;

@@ -360,6 +360,15 @@ export function registerStaticControlMcpTools(server: McpServer, dependencies: M
     ),
   );
 
+  for (const action of ["pause", "resume"] as const) {
+    server.registerTool(`rundea_deployment_${action}`, {
+      title: `${action === "pause" ? "Pause" : "Resume"} deployment`,
+      description: action === "pause" ? "Stop the current READY runtime without deleting its retained revision, volumes or domain. This interrupts service availability." : "Resume the exact retained paused runtime after memory admission and health checks.",
+      inputSchema: z.strictObject({ deploymentId: uuid }),
+      annotations: { readOnlyHint: false, destructiveHint: action === "pause", idempotentHint: false, openWorldHint: false },
+    }, async ({ deploymentId }) => request(dependencies, "POST", `/v0/deployments/${encodeURIComponent(deploymentId)}/${action}`, {}));
+  }
+
   server.registerTool(
     "rundea_deployment_rollback",
     {

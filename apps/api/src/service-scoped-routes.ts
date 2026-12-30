@@ -69,7 +69,11 @@ export function registerServiceScopedRoutes(
         const service = await resolveActiveCanonicalService(pool, request.params.serviceId);
         const result = await pool.query(
           `SELECT d.id,d.service_id,d.node_id,d.source_repository,d.source_ref,d.source_delivery,d.dockerfile,d.build_args,
-                  d.container_port,d.healthcheck_path,d.status,d.runtime_container_id,d.operation,d.rollback_target_id,
+                  d.container_port,d.healthcheck_path,d.status,d.runtime_paused,
+                  (SELECT a.status FROM runtime_actions a WHERE a.deployment_id=d.id ORDER BY a.created_at DESC LIMIT 1) AS runtime_action_status,
+                  (SELECT a.kind FROM runtime_actions a WHERE a.deployment_id=d.id ORDER BY a.created_at DESC LIMIT 1) AS runtime_action_kind,
+                  (SELECT a.error FROM runtime_actions a WHERE a.deployment_id=d.id ORDER BY a.created_at DESC LIMIT 1) AS runtime_action_error,
+                  d.runtime_container_id,d.operation,d.rollback_target_id,
                   d.environment_snapshot_at,d.source_commit_sha,d.image_id,d.artifact_image_ref,d.artifact_source_commit_sha,
                   d.created_at,d.updated_at
              FROM deployments d
