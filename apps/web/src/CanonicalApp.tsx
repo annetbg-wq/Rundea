@@ -1,9 +1,10 @@
 import React, { FormEvent, useEffect, useMemo, useState } from "react";
 import { createNodeInstallCommand } from "./node-install-command";
+import { PlatformUpdatePanel } from "./PlatformUpdatePanel";
 
 const api = "/api";
 
-type Section = "overview" | "deploy" | "variables" | "domains" | "nodes" | "observability" | "settings";
+type Section = "overview" | "deploy" | "variables" | "domains" | "nodes" | "observability" | "settings" | "platform";
 type Workspace = { id: string; slug: string; name: string };
 type Project = { id: string; workspaceId: string; slug: string; name: string; status: "ACTIVE" | "ARCHIVED" };
 type Service = { id: string; projectId: string; slug: string; name: string; status: "ACTIVE" | "ARCHIVED" };
@@ -504,7 +505,7 @@ export default function CanonicalApp() {
 
   const nav: Array<[Section, string]> = [
     ["overview", "Overview"], ["deploy", "Deploy"], ["variables", "Runtime variables"], ["domains", "Domains"],
-    ["nodes", "Nodes"], ["observability", "Observability"], ["settings", "Settings"],
+    ["nodes", "Nodes"], ["observability", "Observability"], ["settings", "Settings"], ["platform", "Platform"],
   ];
 
   return <div className="cApp">
@@ -515,7 +516,7 @@ export default function CanonicalApp() {
         <label>Project<select value={projectId} disabled={!workspaceId} onChange={(event) => { setProjectId(event.target.value); setServiceId(""); }}><option value="">Select project</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
         <label>Service<select value={serviceId} disabled={!projectId} onChange={(event) => setServiceId(event.target.value)}><option value="">Select service</option>{services.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
       </div>
-      <nav>{nav.map(([id, label]) => <button key={id} className={section === id ? "active" : ""} disabled={!serviceId && !["nodes", "settings"].includes(id)} onClick={() => setSection(id)}>{label}</button>)}</nav>
+      <nav>{nav.map(([id, label]) => <button key={id} className={section === id ? "active" : ""} disabled={!serviceId && !["nodes", "settings", "platform"].includes(id)} onClick={() => setSection(id)}>{label}</button>)}</nav>
       <div className="cSidebarFooter"><span className={onlineNodes.length ? "cDot online" : "cDot"}/>{onlineNodes.length} online node{onlineNodes.length === 1 ? "" : "s"}</div>
     </aside>
 
@@ -555,6 +556,7 @@ export default function CanonicalApp() {
 
       {serviceId && section === "observability" && <section className="cPanel" data-testid="observability-panel" data-deployment-id={observedDeployment?.id ?? ""}><div className="cPanelTitle"><div><h2>Observability</h2><p>Live health, restart recovery, runtime telemetry and the event/log stream for the current READY revision.</p></div>{publicUrl && <div className="cPublicActions"><a className="cButton ghost" href={publicUrl} target="_blank" rel="noreferrer">Open service</a><a className="cButton ghost" href={publicHealthUrl} target="_blank" rel="noreferrer">Health check</a></div>}</div>{observedDeployment ? <><div className="cMetricGrid"><div data-testid="runtime-health"><small>Runtime health</small><strong><Status value={metrics?.runtimeHealth ?? "UNKNOWN"}/></strong><em>{metrics?.healthError ?? (metrics?.runtimeHealthCheckedAt ? `Checked ${formatDate(metrics.runtimeHealthCheckedAt)}` : "Waiting for health sample")}</em></div><div data-testid="runtime-restarts"><small>Restarts</small><strong>{metrics?.restartCount ?? 0}</strong><em>Automatic recoveries</em></div><div data-testid="runtime-uptime"><small>Uptime</small><strong>{metrics ? `${Math.floor(metrics.uptimeSeconds / 60)}m` : "—"}</strong><em>Current container</em></div><div><small>CPU</small><strong>{metrics?.latest ? `${metrics.latest.cpuPercent.toFixed(1)}%` : "No sample"}</strong></div><div><small>Memory</small><strong>{metrics?.latest ? bytes(metrics.latest.memoryUsageBytes) : "No sample"}</strong></div><div><small>RX / TX</small><strong>{metrics?.latest ? `${bytes(metrics.latest.networkRxBytes)} / ${bytes(metrics.latest.networkTxBytes)}` : "No sample"}</strong></div><div><small>Latest sample</small><strong>{metrics?.latest ? formatDate(metrics.latest.at) : "—"}</strong></div></div><div className="cLogs">{events.map((event, index) => <div key={event.id ?? index}><time>{formatDate(event.created_at)}</time><b>{event.stream ?? event.status ?? event.kind ?? "event"}</b><pre>{event.message ?? event.status ?? ""}</pre></div>)}</div>{!events.length && <Empty>No events yet for the latest revision.</Empty>}</> : <Empty>Deploy a revision to start runtime observability.</Empty>}</section>}
 
+      {section === "platform" && <PlatformUpdatePanel/>}
       {workspaceId && section === "settings" && <div className="cGrid"><section className="cPanel"><h2>Create project</h2><form className="cInline" onSubmit={createProject}><input value={projectDraft} onChange={(e) => setProjectDraft(e.target.value)} placeholder="Project name"/><button disabled={busy}>Create</button></form></section>{project && <section className="cPanel"><h2>Project settings</h2><form className="cInline" onSubmit={renameProject}><input name="name" defaultValue={project.name}/><button disabled={busy}>Rename</button></form><button className="danger" onClick={() => void archiveProject()}>Archive project</button></section>}{project && <section className="cPanel"><h2>Create service</h2><form className="cInline" onSubmit={createService}><input value={serviceDraft} onChange={(e) => setServiceDraft(e.target.value)} placeholder="Service name"/><button disabled={busy}>Create</button></form></section>}{service && <section className="cPanel"><h2>Service settings</h2><p><code>{service.id}</code></p><button className="danger" onClick={() => void archiveService()}>Archive service</button></section>}<section className="cPanel"><h2>Create workspace</h2><form className="cInline" onSubmit={createWorkspace}><input value={workspaceDraft} onChange={(e) => setWorkspaceDraft(e.target.value)} placeholder="Workspace name"/><button disabled={busy}>Create</button></form></section></div>}
     </main>
   </div>;

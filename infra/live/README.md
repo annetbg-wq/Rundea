@@ -60,3 +60,27 @@ The current public hostname does not change the runtime safety boundary: this st
 The canonical encrypted backup/restore procedure is in `infra/dr/README.md`.
 
 Before treating this live stack as recoverable, install the daily backup timer, keep the recovery key outside both the VPS and backup volume, replicate backups off-host, and pass the clean-environment DR acceptance. The backup includes PostgreSQL, the protected environment containing the original `RUNDEA_MASTER_KEY`, and managed Caddy/Agent host state required to reconstruct ingress ownership.
+
+## Platform updates (one-time host setup)
+
+The **Platform → Update Platform** page updates the Control Plane API and Web gateway together. It is independent of the Agent version and project revisions. It is disabled until the host-side updater is installed and reporting a fresh release check.
+
+**Bootstrap once:** deploy the first release containing this feature using the existing pinned-image procedure. From that published image's `/app/infra/live` directory, obtain `INSTALL_PLATFORM_UPDATER.sh`, `RUN_PLATFORM_UPDATER.sh` and `platform_updater.py` together. Review them and install them as root from the same trusted revision:
+
+```bash
+bash INSTALL_PLATFORM_UPDATER.sh /opt/rundea-staging/staging.env /opt/rundea-staging/docker-compose.staging.yml
+```
+
+The installer creates a local systemd timer, not a new network service. The host must have Python 3, Docker Compose with `--wait`, and read-only GHCR credentials for the canonical image packages. The current release policy assumes the canonical GitHub repository's workflow results are publicly readable. An unavailable GitHub check disables updates rather than bypassing verification. The existing API has no Docker socket and cannot supply an arbitrary command, image repository, file path or branch to the updater.
+
+The host independently discovers a **forward** main commit with green CI, node-acceptance, and image-publication runs. The operator approves the exact SHA pair. The durable PostgreSQL queue has a unique active job; an advisory-lock admission boundary prevents new builds/deployments/runtime actions/maintenance while switching. Existing operations must finish first. The worker revalidates the revision, requires free disk, verifies both published image revision labels, makes a local protected checkpoint (environment + verified PostgreSQL archive), and replaces only API and Web by pinned commit. It verifies both containers and public HTTPS before recording success. The updater survives API outages; the UI polls and reconnects. Application containers, PostgreSQL, the Agent and ingress are not restarted by the updater.
+
+If a switch fails or the worker is interrupted during it, the independent worker restores the previous image pair and the previous tag. It never automatically restores a database dump over live state: schema compatibility is a release responsibility, and an unsuccessful image rollback leaves `RECOVERY_REQUIRED` rather than admitting new workloads. The local checkpoint is not an off-host DR substitute; continue to use encrypted backups described above. The worker keeps the three latest successful checkpoints and never automatically removes failed/rollback checkpoints or Docker images.
+
+Operator-only recovery retry after investigating the failure and confirming the rollback images and database are available:
+
+```bash
+/usr/local/lib/rundea-platform-updater/RUN_PLATFORM_UPDATER.sh /opt/rundea-staging/staging.env /opt/rundea-staging/docker-compose.staging.yml --retry-recovery
+```
+
+Review `systemctl status rundea-platform-updater.timer` and the journal for the oneshot service. If database recovery is needed, follow the canonical DR procedure rather than restoring a dump automatically. Updater worker code is intentionally installed separately; upgrades of the privileged worker itself require deliberate root installation from a reviewed release.
