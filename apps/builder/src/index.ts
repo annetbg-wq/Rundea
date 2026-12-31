@@ -90,9 +90,8 @@ function sortedBuildArgs(args: Record<string, string>): string[] {
   return Object.keys(args ?? {}).sort().flatMap((key) => ["--build-arg", `${key}=${args[key]}`]);
 }
 
-async function runBuild(job: Job, sourceDir: string) {
+async function runBuild(job: Job, sourceDir: string, tag: string) {
   const contextDir = join(sourceDir, validateSourcePath(job.source_path));
-  const tag = `${job.registry_repository}:build-${job.id.replaceAll("-", "")}`;
   const plan = await prepareBuildDockerfile(contextDir, job.dockerfile);
   const buildArgs = [
     "build",
@@ -124,7 +123,7 @@ async function runBuild(job: Job, sourceDir: string) {
   await ensureRegistryLogin(job.registry_repository);
   const imageId = pushedImageDigest(docker(["push", tag]), tag);
   const artifactImageRef = `${job.registry_repository}@${imageId}`;
-  return { artifactImageRef, imageId, tag };
+  return { artifactImageRef, imageId };
 }
 
 async function processJob(job: Job) {
@@ -137,8 +136,12 @@ async function processJob(job: Job) {
       body: JSON.stringify({ message: "isolated builder started" }),
     });
     const sourceDir = await downloadSource(job, dir);
-    const built = await runBuild(job, sourceDir);
-    localTag = built.tag;
+    localTag = `${job.registry_repository}:build-${job.id.replaceAll("-", "")}`;
+    const built = await runBuild(job, sourceDir, localTag);
+    // Completion can immediately start an Agent pull. Finish local image cleanup
+    // first so a co-located Agent cannot race the Docker content-store removal.
+    spawnSync("docker", ["image", "rm", "-f", localTag], { stdio: "ignore" });
+    localTag = "";
     await json(`/v0/build-worker/jobs/${job.id}/complete`, {
       method: "POST",
       headers: { "content-type": "application/json" },
