@@ -282,7 +282,7 @@ func runRestart(cfg config, w *writer, cmd restartCommand) {
 		complete(false, fmt.Errorf("load restart runtime route: %w", err))
 		return
 	}
-	if route == nil || route.HostPort != cmd.Runtime.HostPort {
+	if route == nil || route.Paused || route.HostPort != cmd.Runtime.HostPort {
 		complete(false, errors.New("restart target is not the active stable runtime route"))
 		return
 	}

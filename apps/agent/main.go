@@ -233,6 +233,10 @@ func connectAndServe(cfg config) error {
 				continue
 			}
 			go runRestart(cfg, w, cmd)
+		case "pause", "resume":
+			var cmd lifecycleCommand
+			if err := json.Unmarshal(payload, &cmd); err != nil { continue }
+			go runLifecycle(cfg, w, cmd)
 		case "qualify":
 			var cmd qualifyCommand
 			if err := json.Unmarshal(payload, &cmd); err != nil || cmd.QualificationID == "" || cmd.Profile == "" {

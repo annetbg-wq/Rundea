@@ -34,6 +34,7 @@ var declaredAgentCapabilities = []string{
 	"registryPullCredentials",
 	"privateNetworking",
 	"resourceGuardrails",
+	"runtimeLifecycle",
 	"runtimeMetrics",
 	"runtimeRecovery",
 	"safePromotion",

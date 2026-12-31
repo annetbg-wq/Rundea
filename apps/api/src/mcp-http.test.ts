@@ -237,6 +237,8 @@ test("static operator MCP exposes bounded control-plane tools without changing t
     assert.equal(names.includes("rundea_node_agent_update"), true);
     assert.equal(names.includes("rundea_node_maintenance_list"), true);
     assert.equal(names.includes("rundea_deployment_restart"), true);
+    assert.equal(names.includes("rundea_deployment_pause"), true);
+    assert.equal(names.includes("rundea_deployment_resume"), true);
     assert.equal(names.includes("rundea_deployment_rollback"), true);
     assert.equal(names.includes("rundea_service_domain_reconcile"), true);
 

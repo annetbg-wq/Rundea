@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveBuilderConfig } from "./config";
 import { prepareBuildDockerfile } from "./build-plan";
+import { pushedImageDigest } from "./push-digest";
 
 type Job = {
   id: string;
@@ -89,9 +90,8 @@ function sortedBuildArgs(args: Record<string, string>): string[] {
   return Object.keys(args ?? {}).sort().flatMap((key) => ["--build-arg", `${key}=${args[key]}`]);
 }
 
-async function runBuild(job: Job, sourceDir: string) {
+async function runBuild(job: Job, sourceDir: string, tag: string) {
   const contextDir = join(sourceDir, validateSourcePath(job.source_path));
-  const tag = `${job.registry_repository}:build-${job.id.replaceAll("-", "")}`;
   const plan = await prepareBuildDockerfile(contextDir, job.dockerfile);
   const buildArgs = [
     "build",
@@ -121,14 +121,9 @@ async function runBuild(job: Job, sourceDir: string) {
   }
 
   await ensureRegistryLogin(job.registry_repository);
-  docker(["push", tag]);
-  const repoDigests = JSON.parse(docker(["image", "inspect", "--format", "{{json .RepoDigests}}", tag])) as string[];
-  const artifactImageRef = repoDigests.find((value) => value.startsWith(`${job.registry_repository}@sha256:`));
-  if (!artifactImageRef || !/@sha256:[0-9a-f]{64}$/.test(artifactImageRef)) {
-    throw new Error("registry push did not return immutable digest");
-  }
-  const imageId = artifactImageRef.slice(artifactImageRef.lastIndexOf("@") + 1);
-  return { artifactImageRef, imageId, tag };
+  const imageId = pushedImageDigest(docker(["push", tag]), tag);
+  const artifactImageRef = `${job.registry_repository}@${imageId}`;
+  return { artifactImageRef, imageId };
 }
 
 async function processJob(job: Job) {
@@ -141,8 +136,12 @@ async function processJob(job: Job) {
       body: JSON.stringify({ message: "isolated builder started" }),
     });
     const sourceDir = await downloadSource(job, dir);
-    const built = await runBuild(job, sourceDir);
-    localTag = built.tag;
+    localTag = `${job.registry_repository}:build-${job.id.replaceAll("-", "")}`;
+    const built = await runBuild(job, sourceDir, localTag);
+    // Completion can immediately start an Agent pull. Finish local image cleanup
+    // first so a co-located Agent cannot race the Docker content-store removal.
+    spawnSync("docker", ["image", "rm", "-f", localTag], { stdio: "ignore" });
+    localTag = "";
     await json(`/v0/build-worker/jobs/${job.id}/complete`, {
       method: "POST",
       headers: { "content-type": "application/json" },

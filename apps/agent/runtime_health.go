@@ -161,6 +161,7 @@ func restartUnhealthyRuntimeRoute(ctx context.Context, cfg config, expected runt
 	if current == nil || current.ServiceName != expected.ServiceName || current.BackendContainer != expected.BackendContainer || current.HostPort != expected.HostPort {
 		return errors.New("runtime route changed before automatic restart")
 	}
+	if current.Paused { return errors.New("runtime is deliberately paused") }
 	state, err := inspectContainerState(ctx, current.BackendContainer)
 	if err != nil {
 		return err
@@ -208,6 +209,7 @@ func collectRuntimeHealth(ctx context.Context, w *writer, cfg config) (map[strin
 	active := make(map[string]struct{}, len(router.Routes))
 	now := time.Now().UTC()
 	for _, route := range router.Routes {
+		if route.Paused { delete(state.Trackers, route.DeploymentID); continue }
 		active[route.DeploymentID] = struct{}{}
 		previous := state.Trackers[route.DeploymentID]
 		probeErr := probeRuntimeRoute(ctx, route)

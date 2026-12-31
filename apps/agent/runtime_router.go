@@ -32,6 +32,7 @@ type runtimeRoute struct {
 	HostPort         int    `json:"hostPort"`
 	BackendPort      int    `json:"backendPort"`
 	HealthPath       string `json:"healthPath"`
+	Paused           bool   `json:"paused,omitempty"`
 }
 
 type runtimeRouterState struct {
@@ -188,7 +189,12 @@ func renderRuntimeRouterCaddyfile(state runtimeRouterState) string {
 	for _, route := range routes {
 		builder.WriteString("http://127.0.0.1:")
 		builder.WriteString(strconv.Itoa(route.HostPort))
-		builder.WriteString(" {\n\treverse_proxy 127.0.0.1:")
+		builder.WriteString(" {\n")
+		if route.Paused {
+			builder.WriteString("\trespond \"Service paused\" 503\n}\n\n")
+			continue
+		}
+		builder.WriteString("\treverse_proxy 127.0.0.1:")
 		builder.WriteString(strconv.Itoa(route.BackendPort))
 		builder.WriteString(" {\n\t\theader_down ")
 		builder.WriteString(runtimeRouterMarkerHeader)
@@ -552,6 +558,14 @@ func recoverRuntimeRouter(cfg config, w *writer) error {
 
 	ctx := context.Background()
 	for _, route := range routes {
+		if route.Paused {
+			if err := ensurePausedRuntimeStopped(ctx, route); err != nil {
+				w.log(route.DeploymentID, "system", "paused runtime recovery failed: "+err.Error())
+				continue
+			}
+			if err := reportRuntimeLifecycle(w, route.DeploymentID, true); err != nil { return err }
+			continue
+		}
 		if err := waitForRoutedHealth(ctx, route, 12*time.Second); err != nil {
 			w.log(route.DeploymentID, "system", "runtime route recovery verification failed: "+err.Error())
 			continue
@@ -569,6 +583,7 @@ func recoverRuntimeRouter(cfg config, w *writer) error {
 		}); err != nil {
 			return fmt.Errorf("publish recovered runtime %s: %w", route.DeploymentID, err)
 		}
+		if err := reportRuntimeLifecycle(w, route.DeploymentID, false); err != nil { return err }
 	}
 	return nil
 }

@@ -112,13 +112,14 @@ export async function executeRestartOperation(
     await client.query("BEGIN");
     await client.query("SELECT id FROM nodes WHERE id=$1 FOR UPDATE", [nodeId]);
     const target = await client.query(
-      `SELECT id,service_id,service_name,node_id,host_port,healthcheck_path,status
+      `SELECT id,service_id,service_name,node_id,host_port,healthcheck_path,status,runtime_paused
          FROM deployments WHERE id=$1 FOR UPDATE`,
       [deploymentId],
     );
     if (target.rowCount !== 1) return rollbackAndThrow(client, 404, "deployment not found");
     row = target.rows[0];
     if (row.status !== "READY") return rollbackAndThrow(client, 409, "only a READY deployment can be restarted");
+    if (row.runtime_paused) return rollbackAndThrow(client, 409, "deployment is paused; resume it instead");
 
     const current = await latestReadyForService(client, row.service_name, row.service_id ?? null);
     if (!current || current.id !== row.id) {
@@ -278,3 +279,52 @@ export async function executeRollbackOperation(
   return { id, status: "QUEUED", operation: "ROLLBACK", rollbackTargetId: target!.id };
 }
 
+
+
+export async function executeLifecycleOperation(
+  dependencies: RuntimeOperationDependencies,
+  deploymentId: string,
+  kind: "PAUSE" | "RESUME",
+): Promise<{ id: string; deploymentId: string; kind: "PAUSE" | "RESUME"; status: "RUNNING" }> {
+  const { pool, sockets, reportError } = dependencies;
+  if (!validRuntimeResourceId(deploymentId)) throw new RuntimeOperationError(400, "invalid deployment id");
+  const initial = await pool.query("SELECT node_id FROM deployments WHERE id=$1", [deploymentId]);
+  if (initial.rowCount !== 1) throw new RuntimeOperationError(404, "deployment not found");
+  const nodeId = String(initial.rows[0].node_id);
+  const socket = sockets.get(nodeId);
+  if (!socket) throw new RuntimeOperationError(409, "node is not connected");
+  const actionId = randomUUID();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const node = await client.query("SELECT id,status,lifecycle_status,agent_capabilities FROM nodes WHERE id=$1 FOR UPDATE", [nodeId]);
+    if (node.rowCount !== 1 || node.rows[0].status !== "ONLINE" || node.rows[0].lifecycle_status !== "ACTIVE" ||
+      !Array.isArray(node.rows[0].agent_capabilities) || !node.rows[0].agent_capabilities.includes("runtimeLifecycle")) {
+      return rollbackAndThrow(client, 409, "node requires an ONLINE Agent with runtimeLifecycle capability");
+    }
+    const result = await client.query("SELECT id,node_id,service_id,service_name,status FROM deployments WHERE id=$1 FOR UPDATE", [deploymentId]);
+    const row = result.rows[0];
+    if (!row || row.node_id !== nodeId || row.status !== "READY") return rollbackAndThrow(client, 409, "only the current READY revision supports lifecycle operations");
+    const current = await latestReadyForService(client, row.service_name, row.service_id ?? null);
+    if (!current || current.id !== deploymentId) return rollbackAndThrow(client, 409, "deployment is not current");
+    if (await nodeHasActiveDeployment(client, nodeId) || await nodeHasRuntimeAction(client, nodeId)) {
+      return rollbackAndThrow(client, 409, "node has another active operation");
+    }
+    await client.query("INSERT INTO runtime_actions(id,deployment_id,node_id,kind,status) VALUES($1,$2,$3,$4,'RUNNING')",
+      [actionId, deploymentId, nodeId, kind]);
+    await client.query("COMMIT");
+  } catch (error) {
+    if (error instanceof RuntimeOperationError) throw error;
+    await client.query("ROLLBACK").catch(() => undefined);
+    reportError?.(error, "runtime lifecycle action could not be created");
+    throw new RuntimeOperationError(409, "runtime lifecycle action could not be created");
+  } finally { client.release(); }
+  const command: AgentCommand = { type: kind === "PAUSE" ? "pause" : "resume", actionId, deploymentId };
+  try { socket.send(JSON.stringify(command)); }
+  catch (error) {
+    await pool.query("UPDATE runtime_actions SET status='FAILED',error='lifecycle command could not be sent',completed_at=now() WHERE id=$1 AND status='RUNNING'", [actionId]);
+    reportError?.(error, "runtime lifecycle command could not be sent");
+    throw new RuntimeOperationError(502, "runtime lifecycle command could not be sent");
+  }
+  return { id: actionId, deploymentId, kind, status: "RUNNING" };
+}

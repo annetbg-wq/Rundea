@@ -36,7 +36,7 @@ import {
 } from "./node-qualification";
 import {
   failRunningRuntimeActionsForNode,
-  recordRuntimeAction,
+  recordRuntimeAction, recordRuntimeLifecycle,
   registerRuntimeControlRoutes,
 } from "./runtime-controls";
 import { recordRuntimeMetric, registerRuntimeMetricRoutes } from "./runtime-metrics";
@@ -831,6 +831,10 @@ app.get("/v0/agent/ws", { websocket: true }, async (socket, request) => {
           const serviceName = await recordRuntimeRecovery(nodeId, event);
           await reconcileServiceDomainsAfterReady(pool, sockets, serviceName, nodeId);
           await dispatchQueued(nodeId);
+          return;
+        }
+        if (event.type === "runtimeLifecycle") {
+          await recordRuntimeLifecycle(pool, nodeId, event);
           return;
         }
         if (event.type === "runtimeAction") {

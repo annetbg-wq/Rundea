@@ -255,7 +255,17 @@ export async function runCanonicalAutodeployAcceptance(options = {}) {
         throw new FatalPollError("service-scoped deployment response leaked infrastructure host port");
       }
       if (row.status === "READY") return { done: true, value: row };
-      if (["FAILED", "CANCELLED", "ROLLED_BACK"].includes(row.status)) throw new FatalPollError(`push deployment reached ${row.status}`);
+      if (["FAILED", "CANCELLED", "ROLLED_BACK"].includes(row.status)) {
+        // Preserve the agent/control-plane failure before cleanup removes the runtime.
+        let diagnostics;
+        try {
+          const events = await request(`/v0/deployments/${deploymentId}/events`, { headers });
+          diagnostics = events.slice(-15).map(({ kind, status, stream, message }) => ({ kind, status, stream, message }));
+        } catch (error) {
+          diagnostics = { eventReadError: String(error) };
+        }
+        throw new FatalPollError(`push deployment ${deploymentId} reached ${row.status}; recent events: ${JSON.stringify(diagnostics)}`);
+      }
       return { last: row.status };
     }, 240_000, 1500);
 

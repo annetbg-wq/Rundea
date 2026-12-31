@@ -37,4 +37,5 @@ export const migrationFiles = [
   "036_cross_node_rollback_scope.sql",
   "037_mcp_builtin_oauth.sql",
   "038_domain_verification_retry.sql",
+  "039_runtime_lifecycle.sql",
 ] as const;
