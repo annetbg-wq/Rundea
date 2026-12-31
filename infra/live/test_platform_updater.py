@@ -24,6 +24,14 @@ class ReleaseTests(unittest.TestCase):
             modified[0][field] = value
             self.assertIsNone(published_candidate(modified))
 
+    def test_staging_contract_when_present_must_be_green(self):
+        sample = runs()
+        contract = {**sample[0], "path": ".github/workflows/live-staging-contract.yml"}
+        self.assertEqual(published_candidate(sample + [contract]), NEW)
+        self.assertIsNone(published_candidate(sample + [{**contract, "conclusion": "failure"}]))
+        self.assertIsNone(published_candidate(sample + [{**contract, "status": "in_progress", "conclusion": None}]))
+        self.assertIsNone(published_candidate(sample + [{**sample[0], "conclusion": "failure"}]))
+
     def test_only_forward_update(self):
         fetch = Mock(side_effect=[{"workflow_runs": runs()}, {"status": "ahead", "behind_by": 0}])
         self.assertEqual(discover(OLD, fetch), NEW)

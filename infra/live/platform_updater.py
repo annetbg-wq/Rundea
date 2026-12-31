@@ -18,6 +18,7 @@ API = f"https://api.github.com/repos/{REPO}"
 REGISTRY = "ghcr.io/annetbg-wq"
 PUBLIC_HEALTH = "https://rundea.bachopus.com/health"
 REQUIRED = {"ci.yml", "node-acceptance.yml", "live-runtime-image.yml"}
+OPTIONAL_CONTRACT = "live-staging-contract.yml"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 ACTIVE = """EXISTS(SELECT 1 FROM deployments WHERE status IN ('QUEUED','BUILDING','DEPLOYING','HEALTHCHECK'))
  OR EXISTS(SELECT 1 FROM build_jobs WHERE status IN ('QUEUED','CLAIMED','BUILDING'))
@@ -48,22 +49,30 @@ def published_candidate(runs):
     """Only successful main-push runs from the canonical repository, same commit."""
     checks = {}
     candidates = []
+    contract_seen = set()
+    blocked = set()
     for run in runs:
         sha = run.get("head_sha")
         path = run.get("path", "").split("@", 1)[0]
         if (not valid_sha(sha) or run.get("head_branch") != "main"
                 or run.get("event") != "push"
                 or (run.get("head_repository") or {}).get("full_name", "").lower() != REPO.lower()
-                or run.get("conclusion") != "success" or run.get("status") != "completed"
                 or not path.startswith(".github/workflows/")):
             continue
         name = path.rsplit("/", 1)[-1]
-        if name not in REQUIRED:
+        if name == OPTIONAL_CONTRACT:
+            contract_seen.add(sha)
+        elif name not in REQUIRED:
+            continue
+        if run.get("conclusion") != "success" or run.get("status") != "completed":
+            blocked.add(sha)
             continue
         checks.setdefault(sha, set()).add(name)
         if name == "live-runtime-image.yml":
             candidates.append(sha)
-    return next((sha for sha in candidates if checks[sha] == REQUIRED), None)
+    return next((sha for sha in candidates if sha not in blocked
+                 and REQUIRED.issubset(checks[sha])
+                 and (sha not in contract_seen or OPTIONAL_CONTRACT in checks[sha])), None)
 
 
 def discover(current, fetch=get_json):
