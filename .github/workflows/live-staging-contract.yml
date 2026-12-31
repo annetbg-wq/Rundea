@@ -49,6 +49,11 @@ jobs:
           bash -n infra/live/TAKEOVER_MANAGED_INGRESS.sh
           bash -n infra/live/SET_WEB_PASSWORD.sh
           bash -n infra/live/ADOPT_THIS_NODE.sh
+      - name: Test host updater protocol and recovery
+        run: |
+          bash -n infra/live/INSTALL_PLATFORM_UPDATER.sh infra/live/RUN_PLATFORM_UPDATER.sh
+          (cd infra/live && python3 -m unittest -v test_platform_updater.py)
+          bash infra/live/test-platform-update-db.sh
       - name: Validate bootstrap Caddy configuration syntax
         run: |
           docker run --rm -v "$PWD/infra/live/Caddyfile.staging:/etc/caddy/Caddyfile:ro" \

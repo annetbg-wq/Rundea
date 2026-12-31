@@ -20,6 +20,7 @@ import {
   supportsPrebuiltImages,
 } from "./prebuilt-image";
 import { migrationFiles } from "./migration-manifest";
+import { registerPlatformUpdateRoutes } from "./platform-update";
 import { registerReadonlyMcpHttp, resolveReadonlyMcpHttpConfig } from "./mcp-http";
 import {
   failRunningIngressForNode,
@@ -554,6 +555,7 @@ app.get("/v0/nodes", { preHandler: requireControl }, async () => {
   return result.rows;
 });
 
+registerPlatformUpdateRoutes(app, pool, requireControl);
 registerNodeQualificationRoutes(app, pool, sockets, requireControl);
 registerDomainRoutes(app, pool, sockets, requireControl);
 registerRuntimeControlRoutes(app, pool, sockets, requireControl, dispatchQueued);
