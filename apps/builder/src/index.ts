@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveBuilderConfig } from "./config";
 import { prepareBuildDockerfile } from "./build-plan";
+import { pushedImageDigest } from "./push-digest";
 
 type Job = {
   id: string;
@@ -121,13 +122,8 @@ async function runBuild(job: Job, sourceDir: string) {
   }
 
   await ensureRegistryLogin(job.registry_repository);
-  docker(["push", tag]);
-  const repoDigests = JSON.parse(docker(["image", "inspect", "--format", "{{json .RepoDigests}}", tag])) as string[];
-  const artifactImageRef = repoDigests.find((value) => value.startsWith(`${job.registry_repository}@sha256:`));
-  if (!artifactImageRef || !/@sha256:[0-9a-f]{64}$/.test(artifactImageRef)) {
-    throw new Error("registry push did not return immutable digest");
-  }
-  const imageId = artifactImageRef.slice(artifactImageRef.lastIndexOf("@") + 1);
+  const imageId = pushedImageDigest(docker(["push", tag]), tag);
+  const artifactImageRef = `${job.registry_repository}@${imageId}`;
   return { artifactImageRef, imageId, tag };
 }
 

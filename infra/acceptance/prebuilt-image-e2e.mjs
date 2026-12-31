@@ -143,12 +143,25 @@ try {
 
   runDocker(["pull", "nginx:alpine"]);
   runDocker(["tag", "nginx:alpine", `${repository}:acceptance`]);
-  runDocker(["push", `${repository}:acceptance`]);
-
-  const repoDigests = JSON.parse(runDocker(["image", "inspect", "--format", "{{json .RepoDigests}}", `${repository}:acceptance`]));
-  immutableImageRef = repoDigests.find((value) => String(value).startsWith(`${repository}@sha256:`)) ?? "";
-  if (!immutableImageRef.startsWith(`${repository}@sha256:`) || !/@sha256:[0-9a-f]{64}$/.test(immutableImageRef)) {
-    throw new Error(`local registry did not produce immutable digest: ${JSON.stringify(repoDigests)}`);
+  const pushOutput = runDocker(["push", `${repository}:acceptance`]);
+  // RepoDigests describes the local store, not necessarily the uploaded manifest.
+  const match = /^acceptance:\s+digest:\s+(sha256:[0-9a-f]{64})\s+size:\s+\d+\s*$/m.exec(pushOutput);
+  if (!match) throw new Error(`local registry did not return a pushed digest: ${pushOutput}`);
+  const digest = match[1];
+  immutableImageRef = `${repository}@${digest}`;
+  const manifest = await fetch(`http://127.0.0.1:${registryPort}/v2/rundea-prebuilt/manifests/${digest}`, {
+    method: "HEAD",
+    headers: {
+      accept: [
+        "application/vnd.oci.image.index.v1+json",
+        "application/vnd.oci.image.manifest.v1+json",
+        "application/vnd.docker.distribution.manifest.list.v2+json",
+        "application/vnd.docker.distribution.manifest.v2+json",
+      ].join(", "),
+    },
+  });
+  if (!manifest.ok || manifest.headers.get("docker-content-digest") !== digest) {
+    throw new Error(`pushed digest not present in registry: ${digest}, status=${manifest.status}`);
   }
 
   const realDocker = spawnSync("/bin/bash", ["-lc", "command -v docker"], { encoding: "utf8" }).stdout.trim();
