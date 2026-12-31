@@ -192,7 +192,16 @@ exec "$RUNDEA_ACCEPTANCE_REAL_DOCKER" "$@"
     const rows = await request("/v0/deployments");
     const row = rows.find((item) => item.id === deploymentId);
     if (!row) return { last:"missing" };
-    if (row.status === "FAILED") throw new Error(`deployment failed: ${JSON.stringify(row)}`);
+    if (["FAILED", "CANCELLED", "ROLLED_BACK"].includes(row.status)) {
+      let diagnostics;
+      try {
+        const events = await request(`/v0/deployments/${deploymentId}/events`);
+        diagnostics = events.slice(-15).map(({ kind, status, stream, message }) => ({ kind, status, stream, message }));
+      } catch (error) {
+        diagnostics = { eventReadError: String(error) };
+      }
+      throw new Error(`deployment ${deploymentId} reached ${row.status}; recent events: ${JSON.stringify(diagnostics)}`);
+    }
     return row.status === "READY" ? { done:true, value:row } : { last:row.status };
   }, 180000);
 
