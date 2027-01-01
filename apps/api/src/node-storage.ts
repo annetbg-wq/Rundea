@@ -199,7 +199,7 @@ export class NodeStorageService {
       const row=(await this.pool.query("SELECT status,agent_capabilities FROM nodes WHERE id=$1",[nodeId])).rows[0];
       if(row?.status!=="ONLINE"||!Array.isArray(row.agent_capabilities)||!row.agent_capabilities.includes("nodeHostMaintenance"))throw new Error("host boot identity requires a connected compatible Agent");
     }
-    return this.request(nodeId,{action,...(spec?{hostSpec:spec}:{}),...(fingerprint?{hostFingerprint:fingerprint}:{})},action==="hostMaintenanceApply"?19*60_000:agentTimeoutMs);
+    return this.request(nodeId,{action,...(spec?{hostSpec:spec}:{}),...(fingerprint?{hostFingerprint:fingerprint}:{})},action==="hostMaintenanceApply"?19*60_000:(action==="hostBootIdentity"||action==="hostMaintenanceIdle"?15_000:agentTimeoutMs));
   }
   async hostInventory(nodeId: string): Promise<HostInventory> {
     await this.available(nodeId, this.pool, false, "nodeHostInventory",true);

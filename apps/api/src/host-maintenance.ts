@@ -30,7 +30,28 @@ export async function recoverHostMaintenance(pool:Pool){
 
 export class HostMaintenance{
   private active=new Set<string>();
+  private reconciling=new Set<string>();
+  private timer:ReturnType<typeof setInterval>|undefined;
+  private tickPromise:Promise<void>|undefined;
+  private rebootCursor:string|null=null;
   constructor(private pool:Pool,private storage:NodeStorageService,private logger:(error:unknown)=>void){}
+  start(){
+    if(this.timer)return;
+    this.timer=setInterval(()=>{if(this.tickPromise)return;this.tickPromise=this.reconcilePendingReboots().catch(this.logger).finally(()=>{this.tickPromise=undefined;});},30_000);
+    this.timer.unref();
+  }
+  async stop(){if(this.timer)clearInterval(this.timer);this.timer=undefined;await this.tickPromise;}
+  async reconcilePendingReboots(){
+    await this.pool.query("UPDATE node_host_actions SET status='UNKNOWN',completed_at=now(),error='Reboot not verified after ten minutes' WHERE status='REBOOT_REQUESTED' AND started_at<now()-interval '10 minutes'");
+    const rows=(await this.pool.query(`SELECT DISTINCT h.node_id FROM node_host_actions h JOIN nodes n ON n.id=h.node_id
+      WHERE h.kind='REBOOT' AND h.result_boot_id IS NOT NULL AND n.status='ONLINE'
+        AND (h.status='REBOOT_REQUESTED' OR (h.status='UNKNOWN' AND h.acknowledged_at IS NULL))
+        AND ($1::uuid IS NULL OR h.node_id>$1)
+      ORDER BY h.node_id LIMIT 8`,[this.rebootCursor])).rows;
+    this.rebootCursor=rows.length===8?String(rows[7].node_id):null;
+    // Independent verification on reconnection, not dependent on a UI visit.
+    await Promise.all(rows.map(row=>this.reconcileReboot(String(row.node_id))));
+  }
   async plan(nodeId:string,spec:Spec){
     const preview=hostPreviewSchema.parse(await this.storage.hostMaintenanceRequest(nodeId,"hostMaintenancePlan",spec));
     if(preview.kind!==spec.kind||preview.requiresDrained!==exclusiveHostKinds.has(spec.kind)||(spec.kind==="REBOOT"&&!preview.bootId))throw new Error("Agent host preview does not match request");
@@ -103,7 +124,10 @@ export class HostMaintenance{
       client.release(destroy);this.active.delete(nodeId);
     }
   }
-  async history(nodeId:string){
+  private async reconcileReboot(nodeId:string){
+    if(this.reconciling.has(nodeId))return;
+    this.reconciling.add(nodeId);
+    try{
     const pending=(await this.pool.query(`SELECT id,result_boot_id,started_at FROM node_host_actions WHERE node_id=$1 AND kind='REBOOT' AND result_boot_id IS NOT NULL
       AND (status='REBOOT_REQUESTED' OR (status='UNKNOWN' AND acknowledged_at IS NULL)) ORDER BY created_at DESC LIMIT 1`,[nodeId])).rows[0];
     if(pending){
@@ -116,6 +140,10 @@ export class HostMaintenance{
       }catch{/* offline or still rebooting; not a verified success */}
       if(Date.now()-new Date(pending.started_at).getTime()>10*60_000)await this.pool.query("UPDATE node_host_actions SET status='UNKNOWN',completed_at=now(),error='Reboot not verified after ten minutes' WHERE id=$1 AND status='REBOOT_REQUESTED'",[pending.id]);
     }
+    }finally{this.reconciling.delete(nodeId);}
+  }
+  async history(nodeId:string){
+    await this.reconcileReboot(nodeId);
     const rows=await this.pool.query(`SELECT id,kind,status,created_at AS "createdAt",started_at AS "startedAt",completed_at AS "completedAt",acknowledged_at AS "acknowledgedAt",
       preview->>'summary' AS summary,error FROM node_host_actions WHERE node_id=$1 AND status<>'PLANNED' ORDER BY created_at DESC LIMIT 25`,[nodeId]);
     return {actions:rows.rows};

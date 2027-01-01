@@ -925,6 +925,7 @@ const port = Number(process.env.PORT ?? 4000);
 await app.listen({ host: "0.0.0.0", port });
 fleetMaintenance.start();
 infrastructureAlerts.start();
+hostMaintenance.start();
 
 let domainRetryRunning = false;
 const domainRetryTimer = setInterval(() => {
@@ -940,6 +941,7 @@ async function shutdown(): Promise<void> {
   clearInterval(domainRetryTimer);
   await fleetMaintenance.stop();
   await infrastructureAlerts.stop();
+  await hostMaintenance.stop();
   await mcpHttp?.close();
   await app.close();
   await pool.end();

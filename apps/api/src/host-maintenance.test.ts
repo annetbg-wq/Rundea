@@ -54,3 +54,16 @@ test("unknown outcome cannot be acknowledged while host is busy",async()=>{
  const storage={hostMaintenanceRequest:async()=>({idle:false})} as unknown as NodeStorageService;
  await assert.rejects(new HostMaintenance(pool,storage,()=>{}).acknowledge(node,id),/still busy/);
 });
+
+test("reboot recovery runs without UI history request",async()=>{
+ const calls:string[]=[];
+ const pool={query:async(sql:string)=>{
+  calls.push(sql);
+  if(sql.includes("SELECT DISTINCT h.node_id"))return {rows:[{node_id:node}]};
+  if(sql.includes("SELECT id,result_boot_id"))return {rows:[{id,result_boot_id:oldBoot,started_at:new Date()}]};
+  return {rows:[],rowCount:1};
+ }} as unknown as Pool;
+ const storage={hostMaintenanceRequest:async()=>({bootId:newBoot})} as unknown as NodeStorageService;
+ await new HostMaintenance(pool,storage,()=>{}).reconcilePendingReboots();
+ assert.ok(calls.some(q=>q.includes("SET status='SUCCEEDED'")));
+});

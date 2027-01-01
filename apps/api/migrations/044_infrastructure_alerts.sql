@@ -13,3 +13,4 @@ CREATE UNIQUE INDEX IF NOT EXISTS infrastructure_alerts_active_unique ON infrast
 CREATE INDEX IF NOT EXISTS infrastructure_alerts_feed ON infrastructure_alerts(opened_at DESC,id DESC);
 CREATE INDEX IF NOT EXISTS infrastructure_alerts_unread ON infrastructure_alerts(opened_at DESC) WHERE acknowledged_at IS NULL AND resolved_at IS NULL;
 CREATE INDEX IF NOT EXISTS infrastructure_alerts_closed_retention ON infrastructure_alerts(resolved_at) WHERE resolved_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS node_host_actions_reboot_reconcile ON node_host_actions(node_id,started_at) WHERE kind='REBOOT' AND status IN ('REBOOT_REQUESTED','UNKNOWN') AND acknowledged_at IS NULL;
