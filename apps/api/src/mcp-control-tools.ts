@@ -154,6 +154,39 @@ export function registerStaticControlMcpTools(server: McpServer, dependencies: M
   );
 
   server.registerTool(
+    "rundea_node_storage_read",
+    {
+      title: "Read node storage inventory and memory",
+      description: "Inspect physical disk headroom, real RAM, committed memory, Docker images, containers, volumes, build cache and Agent workdirs. Operator-only, read-only.",
+      inputSchema: z.strictObject({ nodeId: uuid }),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ nodeId }) => request(dependencies, "GET", `/v0/nodes/${encodeURIComponent(nodeId)}/storage`),
+  );
+
+  server.registerTool(
+    "rundea_node_storage_cleanup_plan",
+    {
+      title: "Prepare a safe node storage cleanup plan",
+      description: "Preview old unreferenced Rundea image tags outside the retained rollback window. Optionally include unused dangling build cache. Nothing is deleted. Show the plan and ask the human operator before applying it.",
+      inputSchema: z.strictObject({ nodeId: uuid, pruneBuildCache: z.boolean().default(false) }),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ nodeId, pruneBuildCache }) => request(dependencies, "POST", `/v0/nodes/${encodeURIComponent(nodeId)}/storage/plan`, { pruneBuildCache }),
+  );
+
+  server.registerTool(
+    "rundea_node_storage_cleanup_apply",
+    {
+      title: "Apply confirmed node storage cleanup",
+      description: "Apply only a fresh, previously displayed plan after explicit operator confirmation. The plan is bound to the node, one-shot, and revalidated; running and stopped containers, retained rollback artifacts, volumes and databases are protected. Never call without human agreement to the specific plan.",
+      inputSchema: z.strictObject({ nodeId: uuid, planId: uuid, confirmation: z.literal("DELETE_UNUSED_ARTIFACTS") }),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ nodeId, planId, confirmation }) => request(dependencies, "POST", `/v0/nodes/${encodeURIComponent(nodeId)}/storage/apply`, { planId, confirmation }),
+  );
+
+  server.registerTool(
     "rundea_workspace_nodes_list",
     {
       title: "List workspace nodes",

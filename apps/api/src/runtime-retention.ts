@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 
-export const runtimeArtifactRetentionLimit = 4;
+export const runtimeArtifactRetentionLimit = 3;
 
 type Queryable = Pool | PoolClient;
 

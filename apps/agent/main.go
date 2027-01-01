@@ -255,6 +255,10 @@ func connectAndServe(cfg config) error {
 				continue
 			}
 			go runAgentUpdate(cfg, w, cmd)
+		case "nodeStorage":
+			var cmd nodeStorageCommand
+			if err := json.Unmarshal(payload, &cmd); err != nil { continue }
+			go runNodeStorage(cfg, w, cmd)
 		case "cleanupNode":
 			var cmd cleanupNodeCommand
 			if err := json.Unmarshal(payload, &cmd); err != nil || cmd.ActionID == "" {

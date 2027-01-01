@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const retainedArtifactRevisions = 4
+const retainedArtifactRevisions = 3
 
 var artifactRetentionMu sync.Mutex
 
@@ -157,6 +157,8 @@ func scheduleRetiredArtifactCleanup(cfg config, w *writer, ownerDeploymentID str
 	ids := append([]string(nil), deploymentIDs...)
 	go func() {
 		time.Sleep(runtimeBackendDrain + 5*time.Second)
+		runtimeMu.Lock()
+		defer runtimeMu.Unlock()
 		cleanupRetiredArtifacts(cfg, w, ownerDeploymentID, ids)
 	}()
 }

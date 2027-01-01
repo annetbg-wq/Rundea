@@ -124,7 +124,8 @@ export type AgentCommand =
   | QualifyNodeCommand
   | ReconcileIngressCommand
   | UpdateAgentCommand
-  | CleanupNodeCommand;
+  | CleanupNodeCommand
+  | { type: "nodeStorage"; requestId: string; action: "inspect" | "apply"; candidates?: Array<{ tag: string; imageId: string }>; pruneBuildCache?: boolean; cacheFingerprint?: string };
 
 export type NodeProbeResult = {
   name: string;
@@ -145,6 +146,7 @@ export type AgentHelloEvent = {
 
 export type AgentEvent =
   | AgentHelloEvent
+  | { type: "nodeStorage"; requestId: string; ok: boolean; result?: unknown; error?: string }
   | { type: "heartbeat"; at: string }
   | { type: "status"; deploymentId: string; status: DeploymentStatus; message?: string; containerId?: string }
   | { type: "artifact"; deploymentId: string; sourceCommitSha: string; imageId: string; healthcheckPath: string }

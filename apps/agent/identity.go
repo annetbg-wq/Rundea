@@ -29,6 +29,7 @@ var declaredAgentCapabilities = []string{
 	"nodeCapacity",
 	"nodeDiskMetrics",
 	"nodeMaintenance",
+	"nodeStorage",
 	"persistentVolumes",
 	"prebuiltImages",
 	"registryPullCredentials",
