@@ -3,13 +3,17 @@ set -euo pipefail
 container="rundea-platform-test-$$"
 trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
 docker run -d --name "$container" -e POSTGRES_PASSWORD=test postgres:17-alpine >/dev/null
+## The temporary init server only listens on Unix sockets. Wait for the final TCP server.
 ready=0
 for _ in $(seq 1 45); do
-  if docker exec "$container" pg_isready -U postgres >/dev/null 2>&1; then ready=1; break; fi
+  if docker exec "$container" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then ready=1; break; fi
   sleep 1
 done
-[[ "$ready" == 1 ]]
-sql() { docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres "$@"; }
+if [[ "$ready" != 1 ]]; then
+  docker logs "$container" >&2 || true
+  exit 1
+fi
+sql() { docker exec -i -e PGPASSWORD=test "$container" psql -h 127.0.0.1 -X -v ON_ERROR_STOP=1 -U postgres -d postgres "$@"; }
 sql <<'SQL'
 CREATE TABLE deployments(status text NOT NULL);
 CREATE TABLE build_jobs(status text NOT NULL);
