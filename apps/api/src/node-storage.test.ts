@@ -33,7 +33,7 @@ const eligible = [
 
 test("candidate selection intersects DB window with exact images; protects paused containers and local retention", () => {
   assert.deepEqual(selectStorageCandidates(snapshot, eligible).map(c => c.tag), [tag(old)]);
-  assert.deepEqual(selectStorageCandidates(snapshot, [{ ...eligible[0], image_id: id("d") }]), []);
+  assert.deepEqual(selectStorageCandidates(snapshot, [{ ...eligible[0]!, image_id: id("d") }]), []);
   assert.equal(buildCacheFingerprint(snapshot), "5|0|2GB|2GB");
 });
 
