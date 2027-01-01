@@ -78,8 +78,13 @@ try {
   if (!realDocker) throw new Error("real docker binary was not found");
   await writeFile(join(wrapperDir, "docker"), `#!/usr/bin/env bash
 set -euo pipefail
-printf '%q ' "$@" >> "$RUNDEA_ACCEPTANCE_DOCKER_LOG"
-printf '\\n' >> "$RUNDEA_ACCEPTANCE_DOCKER_LOG"
+# Agent health/router/build commands can run concurrently. Serialize the
+# test-only trace so a pull cannot be concatenated onto another command.
+{
+  flock -x 9
+  printf '%q ' "$@"
+  printf '\\n'
+} 9>>"$RUNDEA_ACCEPTANCE_DOCKER_LOG.lock" >>"$RUNDEA_ACCEPTANCE_DOCKER_LOG"
 if [[ "\${1:-}" == "build" ]]; then
   echo "docker build is forbidden on production Agent during build handoff" >&2
   exit 97
