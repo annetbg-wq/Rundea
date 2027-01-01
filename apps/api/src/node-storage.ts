@@ -6,7 +6,7 @@ import type { AgentEvent } from "@rundea/contracts";
 import { runtimeArtifactRetentionLimit } from "./runtime-retention";
 
 const capability = "nodeStorage";
-const maxRows = 256;
+const maxRows = 1024;
 const maxCandidates = 64;
 const expiryMs = 5 * 60_000;
 const agentTimeoutMs = 85_000;
@@ -33,6 +33,8 @@ export const snapshotSchema = z.strictObject({
   containers: z.array(container).max(maxRows),
   volumes: z.array(z.strictObject({ name: bounded(128), links: bounded(20), size: bounded(40) })).max(maxRows),
   retainedDeploymentIds: z.array(uuid).max(maxRows),
+  cleanupInventoryComplete: z.boolean().optional(),
+  inventoryWarnings: z.array(bounded(300)).max(8).optional(),
   workdirKiB: z.strictObject({ deployments: counter.optional(), addons: counter.optional(), "runtime-router": counter.optional() }),
 });
 const applySchema = z.strictObject({
@@ -59,6 +61,7 @@ export function buildCacheFingerprint(snapshot: Snapshot): string {
 
 // Image sizes include shared layers; never promise their sum as reclaimed bytes.
 export function selectStorageCandidates(snapshot: Snapshot, eligible: EligibleArtifact[]): Candidate[] {
+  if (snapshot.cleanupInventoryComplete === false) return [];
   const protectedIds = new Set(snapshot.retainedDeploymentIds);
   const referencedImages = new Set(snapshot.containers.map(c => c.imageId));
   const tags = new Map(snapshot.images.map(value => [value.tag, value]));
@@ -157,6 +160,7 @@ export class NodeStorageService {
   async plan(nodeId: string, pruneBuildCache: boolean) {
     if (this.busy.has(nodeId)) throw new Error("storage cleanup is running");
     const snapshot = await this.inspect(nodeId);
+    if (snapshot.cleanupInventoryComplete === false) throw new Error("cleanup inventory incomplete; inspect the warnings and retry; nothing was deleted");
     const candidates = selectStorageCandidates(snapshot, await eligibleArtifacts(this.pool, nodeId));
     const cacheFingerprint = buildCacheFingerprint(snapshot);
     if (pruneBuildCache && !cacheFingerprint) throw new Error("build cache inventory unavailable; refuse cleanup");
