@@ -73,3 +73,12 @@ test("node disk metric validation rejects impossible or unsafe values", () => {
   assert.throws(() => validateNodeDiskMetric({ ...valid, diskTotalBytes: Number.MAX_SAFE_INTEGER + 1 }));
   assert.throws(() => validateNodeDiskMetric({ ...valid, at: "not-a-date" }));
 });
+
+test("optional host telemetry remains compatible and validates counters",()=>{
+  const base={diskTotalBytes:1000,diskAvailableBytes:500,at:new Date().toISOString()};
+  const host={memoryTotalBytes:4096,memoryAvailableBytes:1024,cpuCount:4,loadOne:1.5};
+  assert.deepEqual(validateNodeDiskMetric({...base,host}).host,host);
+  assert.throws(()=>validateNodeDiskMetric({...base,host:{...host,memoryAvailableBytes:4097}}));
+  assert.throws(()=>validateNodeDiskMetric({...base,host:{...host,cpuCount:0}}));
+  assert.throws(()=>validateNodeDiskMetric({...base,host:{...host,loadOne:Infinity}}));
+});

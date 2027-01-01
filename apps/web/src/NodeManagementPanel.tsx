@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import "./node-management.css";
+import { FleetOverview, StorageMaintenancePolicy } from "./FleetOverview";
 
 type NodeChoice = { id:string; name:string; status:string; lifecycleStatus:string; agentCapabilities:string[] };
 type Disk = { diskTotalBytes:number; diskAvailableBytes:number; at:string };
@@ -157,15 +158,18 @@ function NodeManager({node}:{node:NodeChoice}){
       {result&&<div className="nmPlan"><strong>Actual reclaimed: {size(result.reclaimedBytes)}</strong><p>{result.removedTags.length} image tags removed · {result.removedContainers?.length??0} containers removed · {result.failed.length} failures.</p>
         {result.failed.length>0&&<p className="nmWarning">Partial result; inspect again before any retry.</p>}</div>}
     </section>
+    <StorageMaintenancePolicy nodeId={node.id}/>
     {history&&<section><h4>Cleanup history</h4>{history.length? <div className="nmScroll"><table><thead><tr><th>Date</th><th>Outcome</th><th>Removed</th><th>Actual reclaimed</th></tr></thead><tbody>{history.map(h=><tr key={h.planId}><td>{new Date(h.createdAt).toLocaleString()}</td><td>{h.status}</td><td>{h.removedTags??"—"} tags / {h.removedContainers??"—"} containers</td><td>{size(h.reclaimedBytes)}</td></tr>)}</tbody></table></div>:<p>No recorded cleanup actions yet.</p>}</section>}
   </div>;
 }
 export function NodeManagementPanel({nodes}:{nodes:NodeChoice[]}){
   const [selected,setSelected]=useState("");
-  const node=nodes.find(n=>n.id===selected)??nodes.find(n=>n.status==="ONLINE"&&n.lifecycleStatus==="ACTIVE")??nodes[0];
-  if(!node)return null;
-  return <section className="cPanel nmFleet"><div className="cPanelTitle"><div><h2>Infrastructure management</h2><p>Inspect any connected server independently.</p></div></div>
-    <label>Server <select value={node.id} onChange={e=>setSelected(e.target.value)}>{nodes.map(n=><option key={n.id} value={n.id}>{n.name} · {n.status}</option>)}</select></label>
-    <NodeManager key={node.id} node={node}/>
+  const [fleetNode,setFleetNode]=useState<NodeChoice>();
+  const node=nodes.find(n=>n.id===selected)??(fleetNode?.id===selected?fleetNode:undefined)??nodes.find(n=>n.status==="ONLINE"&&n.lifecycleStatus==="ACTIVE")??nodes[0];
+  const choices=fleetNode&&!nodes.some(n=>n.id===fleetNode.id)?[...nodes,fleetNode]:nodes;
+  return <section className="cPanel nmFleet"><div className="cPanelTitle"><div><h2>Infrastructure management</h2></div></div>
+    <FleetOverview onSelect={n=>{setFleetNode(n);setSelected(n.id);}}/>
+    {node&&<><label>Server <select value={node.id} onChange={e=>setSelected(e.target.value)}>{choices.map(n=><option key={n.id} value={n.id}>{n.name} · {n.status}</option>)}</select></label>
+    <NodeManager key={node.id} node={node}/></>}
   </section>;
 }

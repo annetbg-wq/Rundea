@@ -82,7 +82,7 @@ export type Snapshot = z.infer<typeof snapshotSchema>;
 type Candidate = { tag: string; imageId: string; serviceName: string; size: string };
 type EligibleArtifact = { id: string; image_id: string; service_name: string };
 type Plan = {
-  planId: string; nodeId: string; expiresAt: number; candidates: Candidate[];
+  planId: string; nodeId: string; expiresAt: number; candidates: Candidate[]; origin: "MANUAL"|"AUTOMATIC";
   pruneBuildCache: boolean; cacheFingerprint: string;
   verifyLegacyPlatformImages: boolean; platformPolicy: PlatformPolicy | null; platformCandidates: PlatformCandidate[]; buildCandidates: BuildCandidate[];
 };
@@ -224,7 +224,7 @@ export class NodeStorageService {
     const rows = await this.pool.query(
       `SELECT plan_id AS "planId",status,created_at AS "createdAt",finished_at AS "finishedAt",
               requested_tags AS "requestedTags",requested_containers AS "requestedContainers",
-              requested_cache AS "requestedCache",removed_tags AS "removedTags",
+              requested_cache AS "requestedCache",origin,removed_tags AS "removedTags",
               removed_containers AS "removedContainers",reclaimed_bytes AS "reclaimedBytes"
          FROM node_storage_actions WHERE node_id=$1 ORDER BY created_at DESC,plan_id DESC LIMIT 25`, [nodeId]);
     return { actions: rows.rows.map(row => ({
@@ -236,10 +236,16 @@ export class NodeStorageService {
     })) };
   }
 
-  async plan(nodeId: string, pruneBuildCache: boolean, includePlatformImages = false, includeFailedBuildContainers = false, verifyLegacyPlatformImages=false) {
+  discardAutomaticPlan(nodeId:string,planId:string){
+    const p=this.plans.get(planId);if(p?.nodeId===nodeId&&p.origin==="AUTOMATIC")this.plans.delete(planId);
+  }
+
+  async plan(nodeId: string, pruneBuildCache: boolean, includePlatformImages = false, includeFailedBuildContainers = false, verifyLegacyPlatformImages=false,origin:"MANUAL"|"AUTOMATIC"="MANUAL") {
     if (verifyLegacyPlatformImages&&!includePlatformImages) throw new Error("Legacy platform verification requires platform image cleanup to be selected");
     if (this.busy.has(nodeId)) throw new Error("storage cleanup is running");
+    if(origin==="AUTOMATIC"&&[...this.plans.values()].some(p=>p.nodeId===nodeId&&p.expiresAt>Date.now()))throw new Error("operator plan pending");
     const snapshot = await this.inspect(nodeId,verifyLegacyPlatformImages);
+    if(origin==="AUTOMATIC"&&snapshot.cleanupInventoryComplete!==true)throw new Error("automatic maintenance requires complete inventory");
     if (snapshot.cleanupInventoryComplete === false) throw new Error("cleanup inventory incomplete; inspect the warnings and retry; nothing was deleted");
     if ((includePlatformImages || includeFailedBuildContainers) && snapshot.extendedCleanupSupported !== true) {
       throw new Error("extended storage cleanup requires Agent 0.1.28 or later and complete extended container evidence; inspect warnings");
@@ -260,7 +266,8 @@ export class NodeStorageService {
     }
     const cacheFingerprint = buildCacheFingerprint(snapshot);
     if (pruneBuildCache && !cacheFingerprint) throw new Error("build cache inventory unavailable; refuse cleanup");
-    const plan: Plan = { nodeId, planId: randomUUID(), expiresAt: Date.now() + expiryMs, candidates, pruneBuildCache, cacheFingerprint, verifyLegacyPlatformImages, platformPolicy, platformCandidates, buildCandidates };
+    if(origin==="AUTOMATIC"&&[...this.plans.values()].some(p=>p.nodeId===nodeId&&p.expiresAt>Date.now()))throw new Error("operator plan pending");
+    const plan: Plan = { nodeId, origin, planId: randomUUID(), expiresAt: Date.now() + expiryMs, candidates, pruneBuildCache, cacheFingerprint, verifyLegacyPlatformImages, platformPolicy, platformCandidates, buildCandidates };
     for (const [key, p] of this.plans) {
       if (p.expiresAt <= Date.now() || p.nodeId === nodeId) this.plans.delete(key);
     }
@@ -286,9 +293,9 @@ export class NodeStorageService {
     };
   }
 
-  async apply(nodeId: string, planId: string) {
+  async apply(nodeId: string, planId: string,origin:"MANUAL"|"AUTOMATIC"="MANUAL") {
     const plan = this.plans.get(planId);
-    if (!plan || plan.nodeId !== nodeId || plan.expiresAt <= Date.now()) throw new Error("cleanup plan is unknown, expired or bound to another node");
+    if (!plan || plan.nodeId !== nodeId || plan.origin!==origin || plan.expiresAt <= Date.now()) throw new Error("cleanup plan is unknown, expired or bound to another node");
     if (this.busy.has(nodeId)) throw new Error("storage cleanup is already running");
     this.busy.add(nodeId);
     let reserved = false;
@@ -326,9 +333,9 @@ export class NodeStorageService {
       await client.query("UPDATE nodes SET lifecycle_status='MAINTENANCE' WHERE id=$1 AND lifecycle_status='ACTIVE'", [nodeId]);
       // Durable record is committed before dispatching any destructive work.
       await client.query(
-        `INSERT INTO node_storage_actions(plan_id,node_id,status,requested_tags,requested_containers,requested_cache)
-         VALUES($1,$2,'RUNNING',$3,$4,$5)`,
-        [planId,nodeId,plan.candidates.length+plan.platformCandidates.length,plan.buildCandidates.length,plan.pruneBuildCache]);
+        `INSERT INTO node_storage_actions(plan_id,node_id,status,requested_tags,requested_containers,requested_cache,origin)
+         VALUES($1,$2,'RUNNING',$3,$4,$5,$6)`,
+        [planId,nodeId,plan.candidates.length+plan.platformCandidates.length,plan.buildCandidates.length,plan.pruneBuildCache,origin]);
       await client.query("COMMIT");
       inTransaction=false;
       reserved=true;

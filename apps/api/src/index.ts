@@ -21,6 +21,7 @@ import {
 } from "./prebuilt-image";
 import { migrationFiles } from "./migration-manifest";
 import { NodeStorageService, registerNodeStorageRoutes } from "./node-storage";
+import { FleetMaintenance, registerFleetRoutes } from "./node-fleet";
 import { registerPlatformUpdateRoutes } from "./platform-update";
 import { registerReadonlyMcpHttp, resolveReadonlyMcpHttpConfig } from "./mcp-http";
 import {
@@ -559,6 +560,8 @@ app.get("/v0/nodes", { preHandler: requireControl }, async () => {
 
 registerPlatformUpdateRoutes(app, pool, requireControl);
 registerNodeStorageRoutes(app, nodeStorage, requireControl);
+const fleetMaintenance = new FleetMaintenance(pool,nodeStorage,error=>app.log.warn(error,"fleet maintenance deferred or interrupted"));
+registerFleetRoutes(app,pool,fleetMaintenance,requireControl);
 registerNodeQualificationRoutes(app, pool, sockets, requireControl);
 registerDomainRoutes(app, pool, sockets, requireControl);
 registerRuntimeControlRoutes(app, pool, sockets, requireControl, dispatchQueued);
@@ -912,6 +915,7 @@ app.get("/v0/agent/ws", { websocket: true }, async (socket, request) => {
 
 const port = Number(process.env.PORT ?? 4000);
 await app.listen({ host: "0.0.0.0", port });
+fleetMaintenance.start();
 
 let domainRetryRunning = false;
 const domainRetryTimer = setInterval(() => {
@@ -925,6 +929,7 @@ domainRetryTimer.unref();
 
 async function shutdown(): Promise<void> {
   clearInterval(domainRetryTimer);
+  await fleetMaintenance.stop();
   await mcpHttp?.close();
   await app.close();
   await pool.end();
