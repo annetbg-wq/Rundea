@@ -23,7 +23,7 @@ export class InfrastructureAlerts{
  private timer:ReturnType<typeof setInterval>|undefined;
  private current:Promise<void>|undefined;
  constructor(private pool:Pool,private log:(error:unknown)=>void){}
- start(){if(this.timer)return;const run=()=>{if(this.current)return;this.current=this.tick().catch(this.log).finally(()=>{this.current=undefined;});};run();this.timer=setInterval(run,60_000);this.timer.unref();}
+ start(){if(this.timer)return;const run=()=>{if(this.current)return;this.current=this.tick().catch(this.log).finally(()=>{this.current=undefined;});};/* Give Agents a reconnect window after Control Plane startup. */this.timer=setInterval(run,60_000);this.timer.unref();}
  async stop(){if(this.timer)clearInterval(this.timer);this.timer=undefined;await this.current;}
  async tick(){
   const page=await readFleet(this.pool,this.cursor);

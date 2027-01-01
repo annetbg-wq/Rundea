@@ -12,3 +12,4 @@ CREATE TABLE IF NOT EXISTS infrastructure_alerts (
 CREATE UNIQUE INDEX IF NOT EXISTS infrastructure_alerts_active_unique ON infrastructure_alerts(node_id,code) WHERE resolved_at IS NULL;
 CREATE INDEX IF NOT EXISTS infrastructure_alerts_feed ON infrastructure_alerts(opened_at DESC,id DESC);
 CREATE INDEX IF NOT EXISTS infrastructure_alerts_unread ON infrastructure_alerts(opened_at DESC) WHERE acknowledged_at IS NULL AND resolved_at IS NULL;
+CREATE INDEX IF NOT EXISTS infrastructure_alerts_closed_retention ON infrastructure_alerts(resolved_at) WHERE resolved_at IS NOT NULL;

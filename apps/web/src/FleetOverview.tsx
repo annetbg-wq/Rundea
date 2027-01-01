@@ -28,10 +28,10 @@ export function FleetOverview({onSelect}:{onSelect:(node:FleetNode)=>void}){
     setPage(undefined);void read();const timer=setInterval(()=>void read(),60_000);
     return()=>{active=false;clearInterval(timer);};
   },[cursor]);
-  return <section className="nmPanel"><header><div><h3>All connected servers</h3><p>Live disk and resource telemetry, refreshed every minute. Missing or stale metrics are not treated as healthy.</p></div></header>
+  return <section className="nmPanel"><header><div><h3>All connected servers</h3><p>Lightweight Agent-filesystem and host resource telemetry, refreshed each minute. Full host audit shows all persistent filesystems. Missing or stale metrics are not treated as healthy.</p></div></header>
     {error&&<p role="alert" className="nmWarning">{error}</p>}
     {!page&&!error&&<p role="status">Loading fleet…</p>}
-    {page&&<><div className="nmScroll"><table><thead><tr><th>Server / workspace</th><th>State</th><th>Disk free</th><th>RAM free</th><th>CPU / load</th><th>Alerts</th><th>Maintenance</th><th></th></tr></thead>
+    {page&&<><div className="nmScroll"><table><thead><tr><th>Server / workspace</th><th>State</th><th>Agent disk free</th><th>RAM free</th><th>CPU / load</th><th>Alerts</th><th>Maintenance</th><th></th></tr></thead>
       <tbody>{page.nodes.map(n=><tr key={n.id}><td><strong>{n.name}</strong><small>{n.workspaceName??"Unassigned"} · Agent {n.agentVersion??"unknown"}</small></td>
         <td>{n.status} / {n.lifecycleStatus}</td><td>{gb(n.disk.availableBytes)} / {gb(n.disk.totalBytes)}{!n.disk.fresh&&<small>Stale / unavailable</small>}</td>
         <td>{n.memory.fresh?gb(n.memory.availableBytes)+" / "+gb(n.memory.totalBytes):"Unavailable"}</td>
