@@ -113,7 +113,7 @@ export async function recordNodeMaintenance(
       if (archived.rowCount !== 1) throw new Error("node lost maintenance lifecycle ownership");
     } else {
       await client.query(
-        "UPDATE nodes SET lifecycle_status='ACTIVE' WHERE id=$1 AND lifecycle_status='MAINTENANCE'",
+        `UPDATE nodes n SET lifecycle_status='ACTIVE' WHERE id=$1 AND lifecycle_status='MAINTENANCE' AND NOT EXISTS(SELECT 1 FROM node_host_actions h WHERE h.node_id=n.id AND (h.status IN ('RUNNING','REBOOT_REQUESTED') OR (h.status='UNKNOWN' AND h.acknowledged_at IS NULL)))`,
         [nodeId],
       );
     }
@@ -142,7 +142,7 @@ export async function failRunningNodeMaintenanceForNode(
       [nodeId, reason.slice(0, 1000)],
     );
     await client.query(
-      "UPDATE nodes SET lifecycle_status='ACTIVE' WHERE id=$1 AND lifecycle_status='MAINTENANCE'",
+      `UPDATE nodes n SET lifecycle_status='ACTIVE' WHERE id=$1 AND lifecycle_status='MAINTENANCE' AND NOT EXISTS(SELECT 1 FROM node_host_actions h WHERE h.node_id=n.id AND (h.status IN ('RUNNING','REBOOT_REQUESTED') OR (h.status='UNKNOWN' AND h.acknowledged_at IS NULL)))`,
       [nodeId],
     );
     await client.query("COMMIT");

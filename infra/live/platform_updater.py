@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Host-only platform release worker. No listener, arbitrary commands or Docker socket in API."""
 import json
+import hashlib
+import io
+import tarfile
 import os
 import re
 import shutil
@@ -25,7 +28,8 @@ ACTIVE = """EXISTS(SELECT 1 FROM deployments WHERE status IN ('QUEUED','BUILDING
  OR EXISTS(SELECT 1 FROM runtime_actions WHERE status='RUNNING')
  OR EXISTS(SELECT 1 FROM node_maintenance_actions WHERE status='RUNNING')
  OR EXISTS(SELECT 1 FROM node_qualifications WHERE status='RUNNING')
- OR EXISTS(SELECT 1 FROM node_ingress_reconciliations WHERE status='RUNNING')"""
+ OR EXISTS(SELECT 1 FROM node_ingress_reconciliations WHERE status='RUNNING')
+ OR EXISTS(SELECT 1 FROM node_host_actions WHERE status IN ('RUNNING','REBOOT_REQUESTED') OR (status='UNKNOWN' AND acknowledged_at IS NULL))"""
 
 
 class UpdateError(Exception):
@@ -133,6 +137,55 @@ def platform_history_chain(current, rows):
         chain.append(previous)
     return chain
 
+def bounded_worker_script(archive):
+    if len(archive) > 512 * 1024:
+        raise UpdateError("Updater bundle exceeds bound")
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
+        members = tar.getmembers()
+        if len(members) != 1 or members[0].name != "platform_updater.py" or not members[0].isreg() or not 0 < members[0].size <= 128 * 1024:
+            raise UpdateError("Invalid immutable updater archive")
+        data = tar.extractfile(members[0]).read(128 * 1024 + 1)
+        if len(data) != members[0].size:
+            raise UpdateError("Invalid updater script length")
+    compile(data, "platform_updater.py", "exec")
+    return data
+
+
+def atomic_worker_file(path, data):
+    fd, filename = tempfile.mkstemp(prefix=".worker-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(filename, path)
+    finally:
+        if os.path.exists(filename):
+            os.unlink(filename)
+
+
+def secure_worker_path(path, directory=False):
+    import stat
+    st = path.lstat()
+    return st.st_uid == 0 and not st.st_mode & 0o22 and (stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode))
+
+
+def stage_worker_upgrade(path, data):
+    # This is called only under the existing root-owned flock, after the
+    # canonical platform release has passed verification. The stable runner
+    # rolls back to .previous if the first invocation of the new worker fails.
+    if not secure_worker_path(path.parent, True) or not secure_worker_path(path):
+        raise UpdateError("Insecure installed worker path")
+    previous = path.read_bytes()
+    if len(previous) > 128 * 1024:
+        raise UpdateError("Previous worker exceeds bound")
+    if previous == data:
+        return False
+    atomic_worker_file(path.with_name("platform_updater.py.previous"), previous)
+    atomic_worker_file(path.with_name(".pending-worker"), (hashlib.sha256(data).hexdigest() + "\n").encode())
+    atomic_worker_file(path, data)
+    return True
 
 class Worker:
     def __init__(self, env_path, compose_path, state_dir):
@@ -389,6 +442,41 @@ class Worker:
         return removed
 
 
+    def sync_verified_worker(self, target):
+        installed = Path("/usr/local/lib/rundea-platform-updater/platform_updater.py")
+        # Test/development scripts and noncanonical installations never modify
+        # system files. The installed wrapper must already support rollback.
+        if Path(__file__).resolve() != installed or not valid_sha(target):
+            return False
+        if not secure_worker_path(installed.parent, True) or not secure_worker_path(installed):
+            raise UpdateError("Insecure installed worker")
+        runner = installed.with_name("RUN_PLATFORM_UPDATER.sh")
+        if not secure_worker_path(runner) or b".pending-worker" not in runner.read_bytes():
+            raise UpdateError("Upgrade stable worker runner via Agent first")
+        tag = f"{REGISTRY}/rundea-api:{target}"
+        value = self.run(["docker", "image", "inspect", "--format",
+                          '{{.Id}}|{{index .Config.Labels "org.opencontainers.image.revision"}}', tag]).decode().strip()
+        identity, sep, revision = value.partition("|")
+        if not sep or not re.fullmatch(r"sha256:[0-9a-f]{64}", identity) or revision != target:
+            raise UpdateError("Canonical API image identity not verified")
+        ids = self.run(self.compose + ["ps", "-q", "api"], tag=target).decode().split()
+        if len(ids) != 1 or not re.fullmatch(r"[0-9a-f]{12,64}", ids[0]):
+            raise UpdateError("Canonical API container not found")
+        running = self.run(["docker", "inspect", "--format", "{{.Image}}|{{.State.Health.Status}}", ids[0]]).decode().strip()
+        if running != identity + "|healthy":
+            raise UpdateError("Canonical API is not healthy at exact image identity")
+        isolated = self.run(["docker", "create", "--network", "none", "--read-only", "--entrypoint", "/bin/false", identity]).decode().strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", isolated):
+            raise UpdateError("Invalid isolated updater container")
+        try:
+            data = bounded_worker_script(self.run(["docker", "cp", isolated + ":/app/infra/live/platform_updater.py", "-"]))
+        finally:
+            try:
+                self.run(["docker", "container", "rm", isolated])
+            except UpdateError:
+                pass
+        return stage_worker_upgrade(installed, data)
+
     def update(self, job):
         job_id = str(uuid.UUID(job["id"]))
         previous, target = job["previous_sha"], job["target_sha"]
@@ -428,6 +516,10 @@ class Worker:
                 self.retain_successful_checkpoints()
             except Exception:
                 pass
+            try:
+                self.sync_verified_worker(target)
+            except Exception:
+                print("Platform worker upgrade deferred; current worker preserved", file=sys.stderr)
             try:
                 removed = self.retain_successful_platform_images()
                 if removed:

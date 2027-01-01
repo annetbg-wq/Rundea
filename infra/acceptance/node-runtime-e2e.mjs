@@ -505,6 +505,12 @@ try {
     const node=fleet.nodes.find(n=>n.id===nodeId);
     return {done:!!(node?.disk.fresh&&node?.disk.totalBytes>0&&node?.memory.fresh&&node?.memory.totalBytes>0&&node?.cpu.count>0),last:node};
   },90_000,1500);
+  const unsafeHostPlan=await rawRequest(`/v0/nodes/${nodeId}/host-maintenance/plan`,{method:"POST",headers:jsonHeaders,body:JSON.stringify({kind:"REBOOT"})});
+  if(unsafeHostPlan.response.ok)throw new Error("reboot plan admitted on active fixture node");
+  const journalPlan=await request(`/v0/nodes/${nodeId}/host-maintenance/plan`,{method:"POST",headers:jsonHeaders,body:JSON.stringify({kind:"VACUUM_JOURNAL",days:30})});
+  if(journalPlan.preview.kind!=="VACUUM_JOURNAL"||journalPlan.preview.requiresDrained)throw new Error("bounded journal preview failed");
+  const deniedHostApply=await rawRequest(`/v0/nodes/${nodeId}/host-maintenance/apply`,{method:"POST",headers:jsonHeaders,body:JSON.stringify({id:journalPlan.id,confirmation:""})});
+  if(deniedHostApply.response.ok)throw new Error("unconfirmed host action accepted");
   const defaultPolicy=await request(`/v0/nodes/${nodeId}/storage/policy`,{headers});
   if(defaultPolicy.mode!=="DISABLED")throw new Error("scheduled deletion must be disabled by default");
   const deniedPolicy=await rawRequest(`/v0/nodes/${nodeId}/storage/policy`,{method:"POST",headers:jsonHeaders,body:JSON.stringify({mode:"AUTOMATIC"})});

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import "./node-management.css";
 import { FleetOverview, StorageMaintenancePolicy } from "./FleetOverview";
+import { HostMaintenancePanel } from "./HostMaintenancePanel";
 
 type NodeChoice = { id:string; name:string; status:string; lifecycleStatus:string; agentCapabilities:string[] };
 type Disk = { diskTotalBytes:number; diskAvailableBytes:number; at:string };
@@ -66,7 +67,7 @@ function NodeManager({node}:{node:NodeChoice}){
   const [cache,setCache]=useState(false);
   const ready=node.status==="ONLINE"&&node.lifecycleStatus==="ACTIVE";
   const storageReady=ready&&node.agentCapabilities.includes("nodeStorage");
-  const hostReady=ready&&node.agentCapabilities.includes("nodeHostInventory");
+  const hostReady=node.status==="ONLINE"&&node.agentCapabilities.includes("nodeHostInventory");
   function invalidate(){setPlan(undefined);setApproved(false);}
   async function run(label:string,execute:()=>Promise<void>){
     setBusy(label);setError("");
@@ -159,6 +160,7 @@ function NodeManager({node}:{node:NodeChoice}){
         {result.failed.length>0&&<p className="nmWarning">Partial result; inspect again before any retry.</p>}</div>}
     </section>
     <StorageMaintenancePolicy nodeId={node.id}/>
+    <HostMaintenancePanel nodeId={node.id} enabled={ready&&node.agentCapabilities.includes("nodeHostMaintenance")}/>
     {history&&<section><h4>Cleanup history</h4>{history.length? <div className="nmScroll"><table><thead><tr><th>Date</th><th>Outcome</th><th>Removed</th><th>Actual reclaimed</th></tr></thead><tbody>{history.map(h=><tr key={h.planId}><td>{new Date(h.createdAt).toLocaleString()}</td><td>{h.status}</td><td>{h.removedTags??"—"} tags / {h.removedContainers??"—"} containers</td><td>{size(h.reclaimedBytes)}</td></tr>)}</tbody></table></div>:<p>No recorded cleanup actions yet.</p>}</section>}
   </div>;
 }

@@ -175,6 +175,30 @@ export function registerStaticControlMcpTools(server: McpServer, dependencies: M
       minFreePercent:z.number().int().min(5).max(50).default(20),pruneBuildCache:z.boolean().default(false),confirmation:z.literal("ENABLE_AUTOMATIC_STORAGE_MAINTENANCE").optional()}),
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false},
   },async({nodeId,...policy})=>request(dependencies,"POST",`/v0/nodes/${encodeURIComponent(nodeId)}/storage/policy`,policy));
+  server.registerTool("rundea_host_maintenance_plan",{
+    title:"Preview a bounded host maintenance action",
+    description:"Preview a single exact host operation. System services must be locally allowlisted and noncritical; APT cache and archived journals have fixed scope; OS update and reboot require a drained node with no running containers or managed workloads. Updater sync requires the exact healthy verified canonical API image. No shell or arbitrary paths.",
+    inputSchema:z.strictObject({nodeId:uuid,kind:z.enum(["START_SERVICE","STOP_SERVICE","RESTART_SERVICE","VACUUM_JOURNAL","CLEAN_APT_CACHE","REFRESH_APT_INDEX","UPDATE_OS","REBOOT","SYNC_PLATFORM_UPDATER"]),unit:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}\.service$/).optional(),days:z.union([z.literal(14),z.literal(30)]).optional()}),
+    annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:false},
+  },async({nodeId,...spec})=>request(dependencies,"POST",`/v0/nodes/${encodeURIComponent(nodeId)}/host-maintenance/plan`,spec));
+  server.registerTool("rundea_host_maintenance_apply",{
+    title:"Apply confirmed host maintenance plan",
+    description:"Apply once only a fresh exact node-bound plan after showing it and obtaining operator authorization. Returns RUNNING; read history for actual outcome. A disconnected/uncertain operation holds the node in maintenance until verified/acknowledged.",
+    inputSchema:z.strictObject({nodeId:uuid,id:uuid,confirmation:z.literal("APPLY_HOST_MAINTENANCE")}),
+    annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false},
+  },async({nodeId,...body})=>request(dependencies,"POST",`/v0/nodes/${encodeURIComponent(nodeId)}/host-maintenance/apply`,body));
+  server.registerTool("rundea_host_maintenance_history",{
+    title:"Read host maintenance results",
+    description:"Read bounded host operations and actual status. Reboot success requires verifying a changed boot identity after reconnect. Never treats a queued reboot as completed.",
+    inputSchema:z.strictObject({nodeId:uuid}),
+    annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  },async({nodeId})=>request(dependencies,"GET",`/v0/nodes/${encodeURIComponent(nodeId)}/host-maintenance/history`));
+  server.registerTool("rundea_host_maintenance_acknowledge",{
+    title:"Acknowledge verified unknown host outcome",
+    description:"After independent inspection and explicit operator approval, release a maintenance hold only for an UNKNOWN action on a connected idle host. Does not change the unknown outcome to success.",
+    inputSchema:z.strictObject({nodeId:uuid,id:uuid,confirmation:z.literal("ACKNOWLEDGE_UNKNOWN_HOST_ACTION")}),
+    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
+  },async({nodeId,...body})=>request(dependencies,"POST",`/v0/nodes/${encodeURIComponent(nodeId)}/host-maintenance/acknowledge`,body));
   server.registerTool("rundea_platform_update_read",{
     title:"Read verified platform update status",
     description:"Read the current platform commit, verified available release, independent worker freshness and latest update outcome.",
