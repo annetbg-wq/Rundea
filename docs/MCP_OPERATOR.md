@@ -59,3 +59,42 @@ The first operator surface deliberately omits delete/archive, node maintenance, 
 7. Deploy the exact Sendina commit using brokered source delivery.
 8. Follow deployment events until READY.
 9. Attach a hostname only after READY and only when DNS already resolves to the selected node.
+
+### Node storage and safe maintenance
+
+The Agent advertises optional `nodeStorage` capability (Agent 0.1.26+).
+The control plane remains compatible with older agents and rejects storage
+requests until the target has this capability. Authenticated operator MCP
+connections (static token or built-in OAuth operator) expose:
+
+- `rundea_node_storage_read`: disk free/total, RAM available/total, committed
+  managed memory, individual container limits/current usage when available,
+  Docker images/volume sizes, aggregate storage usage and Agent workdir sizes.
+  Docker image sizes share layers; they must not be summed to estimate savings.
+- `rundea_node_storage_cleanup_plan`: returns a five-minute, node-bound
+  plan of exact image tags and IDs that are known historical deployments
+  outside the three-version rollback window. The local Agent retention list
+  and every container (including stopped/paused containers) are additional
+  protections. Optionally include dangling unused Docker build cache, with a
+  fingerprint of the cache summary. No deletion occurs here.
+- `rundea_node_storage_cleanup_apply`: only after the operator has reviewed
+  and explicitly approved the specific plan; supply its ID and
+  `confirmation: "DELETE_UNUSED_ARTIFACTS"`. The operation is one-shot,
+  rejects queued/active deployment operations, rechecks history and Agent
+  protection/actual image identities, and returns measured free disk before
+  and after. A partial failure or timeout requires a fresh inventory and plan.
+
+The authenticated control-plane endpoints use the same control-token
+boundary as other operator actions. External read-only OAuth connections do
+not gain access to node-wide inventories or cleanup by this change. The
+confirmation text is a deliberate confirmation, **not** an independent
+proof of human identity; MCP clients must request operator consent. Do not
+invoke the destructive tool without that consent.
+
+No arbitrary commands, Docker socket exposure, volume/database/container
+deletion, global system prune, or forced image removal. Build-cache cleanup
+is optional and only removes dangling unused cache; later builds may take
+longer. The actual freed disk can differ from nominal image sizes. The
+automatic retention window is now current + two previous deployment
+revisions (three total); old Agent retention metadata may conservatively
+protect four until another successful deployment rotates it.

@@ -3,7 +3,7 @@ import test from "node:test";
 import type { Pool } from "pg";
 import { retainedRollbackTargetIds, rollbackTargetIsRetained, runtimeArtifactRetentionLimit } from "./runtime-retention";
 
-const ids = ["d4", "d3", "d2", "d1"];
+const ids = ["d4", "d3", "d2"];
 
 function fakePool() {
   return {
@@ -18,7 +18,7 @@ function fakePool() {
 }
 
 test("retention query returns newest current plus rollback revisions", async () => {
-  assert.equal(runtimeArtifactRetentionLimit, 4);
+  assert.equal(runtimeArtifactRetentionLimit, 3);
   assert.deepEqual(await retainedRollbackTargetIds(fakePool(), "api", "node-1"), ids);
 });
 

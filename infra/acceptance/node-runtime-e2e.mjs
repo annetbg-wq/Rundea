@@ -452,16 +452,16 @@ try {
   // Create a fifth successful promotion so Agent retention must evict the
   // oldest artifact. Then prove the evicted target is rejected while a retained
   // rollback remains usable after asynchronous GC has actually run.
-  const rollbackThree = await rollback(firstId, "fifth promotion for retention GC");
+  const rollbackThree = await rollback(rollbackOne.id, "fifth promotion for retention GC");
   assertArtifact(rollbackThree, "fifth promotion for retention GC");
   await assertService("fifth promotion", rollbackThree.id);
 
   const retentionPath = join(workDir, "artifact-retention.json");
   const retention = JSON.parse(await readFile(retentionPath, "utf8"));
   const retainedIds = retention.services?.[serviceName] ?? [];
-  if (retainedIds.length !== 4) throw new Error(`expected exactly 4 retained artifacts, got ${JSON.stringify(retainedIds)}`);
+  if (retainedIds.length !== 3) throw new Error(`expected exactly 3 retained artifacts, got ${JSON.stringify(retainedIds)}`);
   if (retainedIds.includes(firstId)) throw new Error(`oldest artifact ${firstId} was not evicted from retention state`);
-  if (!retainedIds.includes(secondId)) throw new Error(`expected rollback target ${secondId} to remain retained`);
+  if (!retainedIds.includes(rollbackOne.id)) throw new Error(`expected rollback target ${rollbackOne.id} to remain retained`);
 
   const oldRollback = await rawRequest(`/v0/deployments/${firstId}/rollback`, { method: "POST", headers });
   if (oldRollback.response.status !== 409) {
@@ -479,7 +479,20 @@ try {
   const evictedImage = spawnSync("docker", ["image", "inspect", `rundea/${firstId.toLowerCase()}:build`], { stdio: "ignore" });
   if (evictedImage.status === 0) throw new Error(`evicted deployment image still exists after GC: ${firstId}`);
 
-  const rollbackFour = await rollback(secondId, "retained rollback after GC");
+  const inventory = await request(`/v0/nodes/${nodeId}/storage`, { headers });
+  if (!(inventory.disk?.diskTotalBytes > 0) || !Array.isArray(inventory.images) || !Array.isArray(inventory.containers)) {
+    throw new Error("node storage inventory is incomplete");
+  }
+  const cleanupPlan = await request(`/v0/nodes/${nodeId}/storage/plan`, {
+    method: "POST", headers: jsonHeaders, body: JSON.stringify({ pruneBuildCache: false }),
+  });
+  if (cleanupPlan.keepLatest !== 3 || !cleanupPlan.planId || !Array.isArray(cleanupPlan.candidates)) {
+    throw new Error("storage cleanup dry-run did not return a bounded plan");
+  }
+  if (cleanupPlan.candidates.some(candidate => retainedIds.some(id => candidate.tag === `rundea/${id}:build`))) {
+    throw new Error("storage cleanup plan includes a retained revision");
+  }
+  const rollbackFour = await rollback(rollbackOne.id, "retained rollback after GC");
   assertArtifact(rollbackFour, "retained rollback after GC");
   await assertService("retained rollback after GC", rollbackFour.id);
 
@@ -522,7 +535,7 @@ try {
       "zero-downtime-rollback-http-traffic",
       "exact-rollback",
       "rollback-chain",
-      "current-plus-three-rollback-retention",
+      "current-plus-two-rollback-retention",
       "evicted-rollback-rejected",
       "retired-artifact-gc",
       "retained-rollback-usable-after-gc",

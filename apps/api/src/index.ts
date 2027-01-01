@@ -20,6 +20,7 @@ import {
   supportsPrebuiltImages,
 } from "./prebuilt-image";
 import { migrationFiles } from "./migration-manifest";
+import { NodeStorageService, registerNodeStorageRoutes } from "./node-storage";
 import { registerPlatformUpdateRoutes } from "./platform-update";
 import { registerReadonlyMcpHttp, resolveReadonlyMcpHttpConfig } from "./mcp-http";
 import {
@@ -96,6 +97,7 @@ await pool.query(
 );
 
 const sockets = new Map<string, NodeSocket>();
+const nodeStorage = new NodeStorageService(pool, sockets);
 const serviceNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const sourceCommitPattern = /^[0-9a-f]{40}$/;
 const imageIdPattern = /^sha256:[0-9a-f]{64}$/;
@@ -556,6 +558,7 @@ app.get("/v0/nodes", { preHandler: requireControl }, async () => {
 });
 
 registerPlatformUpdateRoutes(app, pool, requireControl);
+registerNodeStorageRoutes(app, nodeStorage, requireControl);
 registerNodeQualificationRoutes(app, pool, sockets, requireControl);
 registerDomainRoutes(app, pool, sockets, requireControl);
 registerRuntimeControlRoutes(app, pool, sockets, requireControl, dispatchQueued);
@@ -852,6 +855,10 @@ app.get("/v0/agent/ws", { websocket: true }, async (socket, request) => {
           await recordIngressResult(pool, nodeId, event);
           return;
         }
+        if (event.type === "nodeStorage") {
+          nodeStorage.accept(nodeId, socket, event);
+          return;
+        }
         if (event.type === "nodeMaintenance") {
           const shouldClose = await recordNodeMaintenance(pool, nodeId, event);
           if (shouldClose) socket.close(1000, "node cleaned and archived");
@@ -878,6 +885,7 @@ app.get("/v0/agent/ws", { websocket: true }, async (socket, request) => {
     void (async () => {
       await setupDone;
       await messageQueue;
+      nodeStorage.disconnect(nodeId, socket);
       if (sockets.get(nodeId) !== socket) return;
       sockets.delete(nodeId);
       await pool.query("UPDATE nodes SET status='OFFLINE',agent_connected_at=NULL WHERE id=$1", [nodeId]).catch(() => undefined);
