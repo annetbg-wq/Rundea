@@ -484,6 +484,22 @@ try {
       inventory.cleanupInventoryComplete !== true || inventory.extendedCleanupSupported !== true) {
     throw new Error(`node storage inventory is incomplete; warnings=${JSON.stringify(inventory.inventoryWarnings)}`);
   }
+  const host = await request(`/v0/nodes/${nodeId}/host-inventory`, { headers });
+  if (!Array.isArray(host.filesystems) || !host.filesystems.some(fs=>fs.mount==="/"&&fs.totalBytes>0) ||
+      !Number.isInteger(host.cpuCount) || host.cpuCount<1 || !Array.isArray(host.warnings)) {
+    throw new Error("host audit did not return root filesystem and resource totals");
+  }
+  for (const fs of host.filesystems) {
+    if (fs.usedBytes+fs.availableBytes+fs.reservedBytes!==fs.totalBytes ||
+        fs.buckets.reduce((sum,b)=>sum+b.allocatedBytes,0)!==fs.scannedBytes ||
+        fs.unattributedBytes!==Math.max(0,fs.usedBytes-fs.scannedBytes) ||
+        fs.overlappingBytes!==Math.max(0,fs.scannedBytes-fs.usedBytes) ||
+        typeof fs.complete!=="boolean") throw new Error("host filesystem reconciliation is invalid");
+  }
+  if (!host.imageInventory || host.imageInventory.allUnique<host.imageInventory.topLevelUnique ||
+      host.imageInventory.hiddenUnique!==host.imageInventory.allUnique-host.imageInventory.topLevelUnique) {
+    throw new Error("complete Docker image identities not reconciled in host audit");
+  }
   const cleanupPlan = await request(`/v0/nodes/${nodeId}/storage/plan`, {
     method: "POST", headers: jsonHeaders, body: JSON.stringify({ pruneBuildCache: false }),
   });
@@ -492,6 +508,16 @@ try {
   }
   if (cleanupPlan.candidates.some(candidate => retainedIds.some(id => candidate.tag === `rundea/${id}:build`))) {
     throw new Error("storage cleanup plan includes a retained revision");
+  }
+  // This isolated acceptance node owns only its test artifacts. Applying
+  // the preview uses the same finite, node-bound safety gates as production.
+  const cleanup = await request(`/v0/nodes/${nodeId}/storage/apply`, {
+    method:"POST", headers:jsonHeaders, body:JSON.stringify({planId:cleanupPlan.planId,confirmation:"DELETE_UNUSED_ARTIFACTS"}),
+  });
+  const history=await request(`/v0/nodes/${nodeId}/storage/history`,{headers});
+  const action=history.actions.find(x=>x.planId===cleanup.planId);
+  if(!action||!["SUCCEEDED","PARTIAL"].includes(action.status)||action.reclaimedBytes!==cleanup.reclaimedBytes){
+    throw new Error("node cleanup durable journal does not match actual result");
   }
   const rollbackFour = await rollback(rollbackOne.id, "retained rollback after GC");
   assertArtifact(rollbackFour, "retained rollback after GC");
