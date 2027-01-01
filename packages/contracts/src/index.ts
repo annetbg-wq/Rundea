@@ -125,7 +125,7 @@ export type AgentCommand =
   | ReconcileIngressCommand
   | UpdateAgentCommand
   | CleanupNodeCommand
-  | { type: "nodeStorage"; requestId: string; action: "inspect" | "apply"; candidates?: Array<{ tag: string; imageId: string }>; pruneBuildCache?: boolean; cacheFingerprint?: string };
+  | { type: "nodeStorage"; requestId: string; action: "inspect" | "apply"; candidates?: Array<{ tag: string; imageId: string }>; pruneBuildCache?: boolean; cacheFingerprint?: string; platformPolicy?: { retainedRevisions: string[]; availableRevision?: string }; platformCandidates?: Array<{ tag: string; imageId: string }>; buildCandidates?: Array<{ id: string; imageId: string; deploymentId: string; createdAt: string; finishedAt: string; exitCode: number }> };
 
 export type NodeProbeResult = {
   name: string;

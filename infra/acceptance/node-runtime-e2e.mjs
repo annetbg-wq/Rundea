@@ -480,8 +480,9 @@ try {
   if (evictedImage.status === 0) throw new Error(`evicted deployment image still exists after GC: ${firstId}`);
 
   const inventory = await request(`/v0/nodes/${nodeId}/storage`, { headers });
-  if (!(inventory.disk?.diskTotalBytes > 0) || !Array.isArray(inventory.images) || !Array.isArray(inventory.containers)) {
-    throw new Error("node storage inventory is incomplete");
+  if (!(inventory.disk?.diskTotalBytes > 0) || !Array.isArray(inventory.images) || !Array.isArray(inventory.containers) ||
+      inventory.cleanupInventoryComplete !== true || inventory.extendedCleanupSupported !== true) {
+    throw new Error(`node storage inventory is incomplete; warnings=${JSON.stringify(inventory.inventoryWarnings)}`);
   }
   const cleanupPlan = await request(`/v0/nodes/${nodeId}/storage/plan`, {
     method: "POST", headers: jsonHeaders, body: JSON.stringify({ pruneBuildCache: false }),

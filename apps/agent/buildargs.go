@@ -41,7 +41,7 @@ func dockerBuildCommandArgs(dockerfile, imageTag string, values map[string]strin
 
 	args := []string{"build"}
 	args = append(args, buildResourceArgs()...)
-	args = append(args, "--pull", "-f", dockerfile, "-t", imageTag)
+	args = append(args, "--force-rm", "--pull", "-f", dockerfile, "-t", imageTag)
 	for _, key := range keys {
 		args = append(args, "--build-arg", key+"="+values[key])
 	}
