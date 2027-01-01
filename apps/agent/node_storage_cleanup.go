@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strconv"
@@ -67,6 +68,80 @@ func storagePlatformMetadata(ctx context.Context, run storageRunner, images []st
 		if v.revision==m[2] && platformStorageSHA.MatchString(v.revision){
 			images[i].PlatformRevision=v.revision
 			images[i].PlatformCreatedAt=v.at
+			images[i].PlatformProof="oci-label"
+		}else if v.revision==""||v.revision=="<no value>"{
+			// Record an old unlabeled identity, but do NOT make it a cleanup
+			// candidate until explicitly verified against the registry.
+			images[i].PlatformCreatedAt=v.at
+			images[i].PlatformLegacyCandidate=true
+		}
+	}
+}
+
+
+type platformManifestConfig struct {
+	Digest string `json:"digest"`
+	MediaType string `json:"mediaType"`
+}
+type platformVerboseManifest struct {
+	Ref string `json:"Ref"`
+	Descriptor struct { Digest string `json:"digest"` } `json:"Descriptor"`
+	SchemaV2Manifest *struct {
+		SchemaVersion int `json:"schemaVersion"`
+		Config platformManifestConfig `json:"config"`
+	} `json:"SchemaV2Manifest"`
+	OCIManifest *struct {
+		SchemaVersion int `json:"schemaVersion"`
+		Config platformManifestConfig `json:"config"`
+	} `json:"OCIManifest"`
+}
+
+// Docker resolves the exact immutable tag in the canonical registry. The
+// manifest's config digest must equal the complete local image ID. This works
+// for a single-platform manifest or a verbose manifest-list response; missing
+// or unsupported responses fail closed. No registry credentials are returned.
+func platformManifestMatches(raw,tag,id string) bool {
+	if !platformStorageTag.MatchString(tag)||!storageImageID.MatchString(id){return false}
+	var manifests []platformVerboseManifest
+	payload:=strings.TrimSpace(raw)
+	if strings.HasPrefix(payload,"["){
+		if json.Unmarshal([]byte(payload),&manifests)!=nil{return false}
+	}else{
+		var one platformVerboseManifest
+		if json.Unmarshal([]byte(payload),&one)!=nil{return false}
+		manifests=[]platformVerboseManifest{one}
+	}
+	if len(manifests)==0||len(manifests)>32{return false}
+	repo,_,_:=strings.Cut(tag,":")
+	for _,m:=range manifests{
+		if !storageImageID.MatchString(m.Descriptor.Digest){continue}
+		if m.Ref!=tag&&!strings.HasPrefix(m.Ref,tag+"@sha256:")&&!strings.HasPrefix(m.Ref,repo+"@sha256:"){continue}
+		valid:=func(version int,config platformManifestConfig)bool{
+			return version==2&&config.Digest==id&&
+				(config.MediaType=="application/vnd.docker.container.image.v1+json"||config.MediaType=="application/vnd.oci.image.config.v1+json")
+		}
+		if m.SchemaV2Manifest!=nil&&valid(m.SchemaV2Manifest.SchemaVersion,m.SchemaV2Manifest.Config){return true}
+		if m.OCIManifest!=nil&&valid(m.OCIManifest.SchemaVersion,m.OCIManifest.Config){return true}
+	}
+	return false
+}
+
+func verifyLegacyPlatformMetadata(ctx context.Context,run storageRunner,images []storageImage,exact map[string]string){
+	attempts:=0
+	for i:=range images{
+		im:=&images[i]
+		if ctx.Err()!=nil||attempts>=32{return}
+		if !im.PlatformLegacyCandidate||im.PlatformRevision!=""||im.PlatformCreatedAt==""{continue}
+		m:=platformStorageTag.FindStringSubmatch(im.Tag)
+		if m==nil||!storageImageID.MatchString(im.ImageID){continue}
+		if exact!=nil&&exact[im.Tag]!=im.ImageID{continue}
+		attempts++
+		probe,cancel:=context.WithTimeout(ctx,5*time.Second)
+		out,err:=run(probe,"manifest","inspect","--verbose",im.Tag)
+		cancel()
+		if err==nil&&platformManifestMatches(out,im.Tag,im.ImageID){
+			im.PlatformRevision=m[2]
+			im.PlatformProof="registry-config-digest"
 		}
 	}
 }
@@ -150,6 +225,14 @@ func enrichStorageContainers(ctx context.Context, run storageRunner, containers 
 
 func parseStorageContainerDetails(c *storageContainer, f []string, now time.Time) {
 	if len(f)!=23{return}
+	// Bounded non-secret evidence explains why unknown stopped containers
+	// are protected. Never relay configured image commands, environment,
+	// labels, mount paths or container file contents.
+	if regexp.MustCompile(`^[a-z]{1,24}$`).MatchString(f[5]){c.StateStatus=f[5]}
+	if v,err:=strconv.Atoi(f[6]);err==nil&&v>=0&&v<=255{c.ExitCode=&v}
+	if v,err:=strconv.Atoi(f[10]);err==nil&&v>=0&&v<=1024{c.MountCount=&v}
+	if _,err:=time.Parse(time.RFC3339Nano,f[7]);err==nil{c.CreatedAt=f[7]}
+	if _,err:=time.Parse(time.RFC3339Nano,f[8]);err==nil{c.FinishedAt=f[8]}
 	if c.Running && f[20]=="rundea-staging" && (f[21]=="api"||f[21]=="web") && f[22]=="healthy"{
 		c.PlatformRole=f[21]
 	}

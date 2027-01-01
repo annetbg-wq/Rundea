@@ -122,3 +122,35 @@ Agent 0.1.28 adds two explicitly opt-in plan flags:
   when a build fails; abrupt daemon/client interruptions may still leave residue.
 Both sections are displayed separately in the plan and require the existing
 explicit approval. No automatic destructive action is performed on upgrade.
+
+
+### Host infrastructure inventory (Agent 0.1.29+)
+
+- `rundea_node_host_inventory_read(nodeId)`: full bounded read-only audit for
+  the explicitly selected ACTIVE/ONLINE node. The optional `nodeHostInventory`
+  capability allows a new Control Plane to coexist with older Agents. The
+  operation does not hold the runtime mutation lock.
+- Reports used, available and reserved bytes for local persistent filesystems,
+  allocated blocks in disjoint categories (including Docker layers, Docker logs,
+  containerd, Agent state, platform checkpoints, OS logs/cache and other data),
+  and unattributed or overlapping bytes. It excludes pseudo/remote mounts and
+  duplicate device aliases, never follows symlinks, and bounds scan time, entry
+  count, mounts and output. Partial scans are explicitly marked, not estimates
+  of what is removable.
+- Docker image inventory lists both top-level and hidden/intermediate image
+  identities; exact deployment ownership is projected from canonical database
+  metadata with a bounded limit. Nominal image sizes are not additive physical
+  reclaimable bytes.
+- CPU/RAM, top RSS process names/IDs, systemd unit states and listening TCP/bound
+  UDP port metadata are included when supported. No command lines, environment,
+  arbitrary file reads, host paths supplied by clients, log contents or generic
+  shell endpoint.
+- `rundea_node_storage_history_read(nodeId)`: bounded recent cleanup counts and
+  measured reclaimed bytes from the durable journal. An interrupted Agent
+  response is UNKNOWN, never success. No automatic retry of a one-shot plan.
+- The workspace Nodes screen provides the same read-only inventory and
+  node-bound cleanup preview/confirmation workflow. Unknown external images,
+  unlabeled legacy platform images without proof, ordinary stopped containers,
+  persistent volumes and databases remain protected. Legacy verification may be explicitly enabled with both `includePlatformImages` and `verifyLegacyPlatformImages` on Agents advertising `legacyPlatformImageProof`: the Agent checks the exact canonical registry tag manifest's config digest against the local image ID, rechecks it at apply, and protects all unverifiable tags. System
+  service mutations and host updater maintenance require separately designed
+  semantic operations and verified ownership; the audit never deletes data.
