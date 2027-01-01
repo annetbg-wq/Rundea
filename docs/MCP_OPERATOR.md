@@ -160,3 +160,24 @@ explicit approval. No automatic destructive action is performed on upgrade.
 - `rundea_fleet_read` returns at most 100 server records per page; use `nextCursor` until null. Includes fresh filesystem capacity, optional Agent 0.1.30 RAM and one-minute load, pressure/growth alerts, and current policy. Stale readings are explicitly marked. Growth is net reduction of available space over a rolling six-hour baseline, not an exact write-volume counter.
 - `rundea_node_storage_policy_read` and `rundea_node_storage_policy_set` configure one node. Defaults: DISABLED, 24 hours, 20% free; PREVIEW never deletes. AUTOMATIC requires confirmation `ENABLE_AUTOMATIC_STORAGE_MAINTENANCE` after operator approval; it uses exact validated old images and correlated failed build residues, excludes legacy unlabeled tags, unknown resources and volumes, and only prunes cache if separately selected. Runs when due or low disk (at most hourly for pressure), requires fresh connected telemetry, and skips pending manual previews. A partial or unknown apply disables automatic mode. Policies remain disabled on newly connected nodes.
 - `rundea_platform_update_read` and `rundea_platform_update_start` expose the existing independent platform worker's verified release queue. Start requires exact current and available commit SHAs plus `UPDATE_RUNDEA_PLATFORM`. Update can temporarily interrupt the Control Plane; status may be read again after it reconnects.
+
+### Bounded host maintenance
+
+Agent 0.1.31 adds strict `rundea_host_maintenance_plan`, `rundea_host_maintenance_apply`, `rundea_host_maintenance_history` and `rundea_host_maintenance_acknowledge`. Every operation requires a fresh exact plan and explicit operator confirmation `APPLY_HOST_MAINTENANCE`. No arbitrary shell or host path is accepted. The API commits the journal and reserves the node before dispatching. Unknown outcomes retain the maintenance hold; release only after inspection and explicit acknowledgment on an idle connected Agent.
+
+- `VACUUM_JOURNAL`: archived journal entries older than 14 or 30 days, no active log truncation.
+- `CLEAN_APT_CACHE`, `REFRESH_APT_INDEX`: apt hosts only; package cache/index only.
+- `UPDATE_OS`: simulation plus exact installed package versions, no package additions or removals; drained node only, including no running external containers, active Rundea applications, Redis or domains. Refresh index separately. No generic distro upgrade.
+- `REBOOT`: drained node only; success is verified by a changed boot identity after reconnect.
+- `START_SERVICE`, `STOP_SERVICE`, `RESTART_SERVICE`: exact noncritical systemd unit explicitly opted in by the host owner in root-owned Agent environment `RUNDEA_HOST_MANAGED_UNITS=example.service,another.service`. Core infrastructure, network, databases, container runtime and Rundea services remain protected. Application runtime control continues through deployment tools.
+- `SYNC_PLATFORM_UPDATER`: existing root-owned timer only, canonical healthy API image and exact registry config digest required. Extract only the two fixed updater files from an isolated, never-started image container. Preserve previous worker and use stable wrapper rollback on first-run failure. After bootstrap, successful future platform switches stage the verified immutable worker script automatically. Do not use this to install an updater on a new host or bypass a failed verification.
+
+Storage inventory negotiates version 2 explicitly: older strict Control Planes receive legacy-compatible snapshot fields during rolling Agent upgrades.
+
+### Infrastructure notifications
+
+The fleet notification inbox persists one active alert episode per node and signal, with a new episode after resolution and recurrence. Every minute the coordinator evaluates up to 100 nodes, opens warning/critical events, and marks conditions resolved only when the relevant measurement is fresh. Read `rundea_infrastructure_alerts_read` (with pagination and optional recent resolved history); `rundea_infrastructure_alert_acknowledge` marks an episode read without changing the server or resolving the issue. Includes offline/stale telemetry, critical/low disk, net disk growth, RAM and CPU load, and uncertain maintenance. Resolved episodes retain 30 days. Notifications are in-app and MCP, not an external email/push channel.
+
+Fleet disk telemetry reports the Agent filesystem (the admission filesystem). Use the full host inventory for all persistent mountpoints; scheduled interval maintenance still runs on separately mounted Docker hosts. The threshold trigger follows the Agent-filesystem sample.
+
+A reboot is automatically reconciled every 30 seconds after reconnect: the maintenance hold is released only after a changed boot ID is verified. Unknown or unverified reboot outcomes remain held until verification or explicit idle acknowledgment.

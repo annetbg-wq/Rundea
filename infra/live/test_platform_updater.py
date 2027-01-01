@@ -1,10 +1,13 @@
 import os
+import io
+import tarfile
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from platform_updater import API, REPO, REQUIRED, Worker, UpdateError, discover, published_candidate, replace_tag, platform_history_chain
+from platform_updater import API, REPO, REQUIRED, Worker, UpdateError, discover, published_candidate, replace_tag, platform_history_chain, bounded_worker_script, stage_worker_upgrade
 
 OLD, NEW, OTHER = "a" * 40, "b" * 40, "c" * 40
 
@@ -207,6 +210,37 @@ class WorkerTests(unittest.TestCase):
             worker.phase.assert_called_with(self.job()["id"], "DONE", "SUCCEEDED")
             worker.retain_successful_platform_images.assert_called_once_with()
 
+
+
+class WorkerBundleTests(unittest.TestCase):
+    def archive(self, name, payload, typeflag=tarfile.REGTYPE):
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w") as tar:
+            header = tarfile.TarInfo(name)
+            header.type = typeflag
+            header.size = len(payload) if typeflag == tarfile.REGTYPE else 0
+            tar.addfile(header, io.BytesIO(payload))
+        return out.getvalue()
+
+    def test_worker_bundle_exact_file_and_syntax(self):
+        code = b"print('ok')\n"
+        self.assertEqual(bounded_worker_script(self.archive("platform_updater.py", code)), code)
+        for name, kind in [("../platform_updater.py", tarfile.REGTYPE), ("platform_updater.py", tarfile.SYMTYPE)]:
+            with self.assertRaises(UpdateError):
+                bounded_worker_script(self.archive(name, b"", kind))
+        with self.assertRaises(SyntaxError):
+            bounded_worker_script(self.archive("platform_updater.py", b"def broken("))
+
+    def test_stage_preserves_previous_and_pending_hash(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "platform_updater.py"
+            target.write_bytes(b"previous")
+            with patch("platform_updater.secure_worker_path", return_value=True):
+                self.assertTrue(stage_worker_upgrade(target, b"new"))
+                self.assertEqual(target.read_bytes(), b"new")
+                self.assertEqual(target.with_name("platform_updater.py.previous").read_bytes(), b"previous")
+                self.assertEqual(target.with_name(".pending-worker").read_text().strip(), hashlib.sha256(b"new").hexdigest())
+                self.assertFalse(stage_worker_upgrade(target, b"new"))
 
 if __name__ == "__main__":
     unittest.main()

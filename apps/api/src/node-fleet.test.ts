@@ -6,7 +6,7 @@ import {FleetMaintenance,fleetSignals} from "./node-fleet";
 const node="123e4567-e89b-42d3-a456-426614174000";
 test("fleet alerts distinguish stale metrics, pressure, growth and uncertain maintenance",()=>{
   const now=Date.now(),at=new Date(now).toISOString(),g=1024**3;
-  const row={status:"ONLINE",disk_total_bytes:40*g,disk_available_bytes:3*g,disk_sampled_at:at,
+  const row={status:"ONLINE",last_seen_at:at,disk_total_bytes:40*g,disk_available_bytes:3*g,disk_sampled_at:at,
     disk_baseline_available_bytes:10*g,host_memory_total_bytes:4*g,host_memory_available_bytes:g/4,host_resource_sampled_at:at,last_state:"UNKNOWN"};
   const result=fleetSignals(row,now);
   assert.deepEqual(result.alerts,["DISK_CRITICAL","MEMORY_LOW","DISK_FAST_GROWTH","CLEANUP_OUTCOME_UNKNOWN"]);

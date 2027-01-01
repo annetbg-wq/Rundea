@@ -505,6 +505,21 @@ try {
     const node=fleet.nodes.find(n=>n.id===nodeId);
     return {done:!!(node?.disk.fresh&&node?.disk.totalBytes>0&&node?.memory.fresh&&node?.memory.totalBytes>0&&node?.cpu.count>0),last:node};
   },90_000,1500);
+  const unsafeHostPlan=await rawRequest(`/v0/nodes/${nodeId}/host-maintenance/plan`,{method:"POST",headers:jsonHeaders,body:JSON.stringify({kind:"REBOOT"})});
+  if(unsafeHostPlan.response.ok)throw new Error("reboot plan admitted on active fixture node");
+  const journalPlan=await request(`/v0/nodes/${nodeId}/host-maintenance/plan`,{method:"POST",headers:jsonHeaders,body:JSON.stringify({kind:"VACUUM_JOURNAL",days:30})});
+  if(journalPlan.preview.kind!=="VACUUM_JOURNAL"||journalPlan.preview.requiresDrained)throw new Error("bounded journal preview failed");
+  const deniedHostApply=await rawRequest(`/v0/nodes/${nodeId}/host-maintenance/apply`,{method:"POST",headers:jsonHeaders,body:JSON.stringify({id:journalPlan.id,confirmation:""})});
+  if(deniedHostApply.response.ok)throw new Error("unconfirmed host action accepted");
+  const offline=await request("/v0/nodes",{method:"POST",headers:jsonHeaders,body:JSON.stringify({name:"acceptance-offline-notification"})});
+  const alert=await poll("durable offline notification",async()=>{
+    const feed=await request("/v0/infrastructure/alerts",{headers});
+    const value=feed.alerts.find(a=>a.nodeId===offline.id&&a.code==="OFFLINE");
+    return {done:!!value,value,last:feed.alerts.length};
+  },150_000,1500);
+  await request(`/v0/infrastructure/alerts/${alert.id}/acknowledge`,{method:"POST",headers:jsonHeaders,body:"{}"});
+  const acknowledged=(await request("/v0/infrastructure/alerts",{headers})).alerts.find(a=>a.id===alert.id);
+  if(!acknowledged?.acknowledgedAt||acknowledged.resolvedAt)throw new Error("notification acknowledgment must preserve active issue");
   const defaultPolicy=await request(`/v0/nodes/${nodeId}/storage/policy`,{headers});
   if(defaultPolicy.mode!=="DISABLED")throw new Error("scheduled deletion must be disabled by default");
   const deniedPolicy=await rawRequest(`/v0/nodes/${nodeId}/storage/policy`,{method:"POST",headers:jsonHeaders,body:JSON.stringify({mode:"AUTOMATIC"})});

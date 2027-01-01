@@ -83,6 +83,9 @@ type nodeStorageCommand struct {
 	Type string `json:"type"`
 	RequestID string `json:"requestId"`
 	Action string `json:"action"`
+	InventoryVersion int `json:"inventoryVersion,omitempty"`
+	HostSpec *hostMaintenanceSpec `json:"hostSpec,omitempty"`
+	HostFingerprint string `json:"hostFingerprint,omitempty"`
 	Candidates []storageCandidate `json:"candidates,omitempty"`
 	PruneBuildCache bool `json:"pruneBuildCache,omitempty"`
 	VerifyLegacyPlatformImages bool `json:"verifyLegacyPlatformImages,omitempty"`
@@ -381,6 +384,17 @@ func applyNodeStorage(ctx context.Context,cfg config,cmd nodeStorageCommand,run 
 	return map[string]any{"removedTags":removed,"removedContainers":removedContainers,"failed":failed,"cachePruned":pruned,"diskBefore":before,"diskAfter":after},nil
 }
 
+// Older Control Planes validate snapshots with strict schemas. Return the
+// previously supported transport fields unless the caller explicitly opts in.
+func (s *nodeStorageSnapshot) legacyTransport() {
+	for i:=range s.Images {
+		s.Images[i].PlatformProof=""
+		s.Images[i].PlatformLegacyCandidate=false
+	}
+	for i:=range s.Containers {
+		c:=&s.Containers[i];c.StateStatus="";c.ExitCode=nil;c.MountCount=nil;c.CreatedAt="";c.FinishedAt=""
+	}
+}
 func runNodeStorage(cfg config,w *writer,cmd nodeStorageCommand) {
 	if !metricDeploymentIDPattern.MatchString(cmd.RequestID){return}
 	send:=func(result any,err error){
@@ -396,6 +410,26 @@ func runNodeStorage(cfg config,w *writer,cmd nodeStorageCommand) {
 		ctx,cancel:=context.WithTimeout(context.Background(),55*time.Second);defer cancel()
 		inventory,err:=collectHostInventory(ctx,cfg,storageDocker);send(inventory,err);return
 	}
+	if cmd.Action=="hostMaintenanceIdle"{
+		if !runtimeMu.TryLock(){send(map[string]bool{"idle":false},nil);return}
+		defer runtimeMu.Unlock()
+		ctx,cancel:=context.WithTimeout(context.Background(),8*time.Second);defer cancel()
+		out,err:=hostRun(ctx,"systemctl","list-units","--all","--state=active,activating,deactivating","--no-legend","--no-pager","--plain","rundea-os-update-*.service","rundea-host-reboot-*.timer","rundea-host-reboot-*.service")
+		send(map[string]bool{"idle":strings.TrimSpace(out)==""},err);return
+	}
+	if cmd.Action=="hostBootIdentity" {
+		id,err:=currentBootID();send(map[string]string{"bootId":id},err);return
+	}
+	if cmd.Action=="hostMaintenancePlan"||cmd.Action=="hostMaintenanceApply"{
+		if cmd.HostSpec==nil{send(nil,errors.New("host maintenance spec required"));return}
+		if !runtimeMu.TryLock(){send(nil,errors.New("node runtime is busy; retry when idle"));return}
+		defer runtimeMu.Unlock()
+		timeout:=55*time.Second
+		if cmd.Action=="hostMaintenanceApply"{timeout=18*time.Minute}
+		ctx,cancel:=context.WithTimeout(context.Background(),timeout);defer cancel()
+		if cmd.Action=="hostMaintenancePlan"{p,err:=hostMaintenancePlan(ctx,*cmd.HostSpec);send(p,err);return}
+		result,err:=applyHostMaintenance(ctx,*cmd.HostSpec,cmd.HostFingerprint);send(result,err);return
+	}
 	if cmd.Action!="inspect"&&cmd.Action!="apply"{send(nil,errors.New("unsupported storage action"));return}
 	if !runtimeMu.TryLock(){send(nil,errors.New("node runtime is busy; retry when idle"));return}
 	defer runtimeMu.Unlock()
@@ -408,6 +442,7 @@ func runNodeStorage(cfg config,w *writer,cmd nodeStorageCommand) {
 			cancel()
 			s.boundDetails()
 		}
+		if err==nil&&cmd.InventoryVersion<2&&!cmd.VerifyLegacyPlatformImages{s.legacyTransport()}
 		send(s,err);return
 	}
 	s,err:=applyNodeStorage(ctx,cfg,cmd,storageDocker);send(s,err)

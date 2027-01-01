@@ -155,7 +155,7 @@ try {
   ]);
   for (let i = 0; i < 60; i++) {
     try {
-      sh("docker", ["exec", destinationName, "pg_isready", "-U", "rundea", "-d", "rundea"]);
+      sh("docker", ["exec", destinationName, "pg_isready", "-h", "127.0.0.1", "-U", "rundea", "-d", "rundea"]);
       break;
     } catch {
       if (i === 59) throw new Error("destination PostgreSQL did not become ready");

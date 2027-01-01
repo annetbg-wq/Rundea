@@ -22,6 +22,8 @@ import {
 import { migrationFiles } from "./migration-manifest";
 import { NodeStorageService, registerNodeStorageRoutes } from "./node-storage";
 import { FleetMaintenance, registerFleetRoutes } from "./node-fleet";
+import { InfrastructureAlerts, registerInfrastructureAlertRoutes } from "./infrastructure-alerts";
+import { HostMaintenance, recoverHostMaintenance, registerHostMaintenanceRoutes } from "./host-maintenance";
 import { registerPlatformUpdateRoutes } from "./platform-update";
 import { registerReadonlyMcpHttp, resolveReadonlyMcpHttpConfig } from "./mcp-http";
 import {
@@ -87,7 +89,9 @@ await pool.query("UPDATE node_qualifications SET status='FAILED', failure_reason
 await pool.query("UPDATE node_ingress_reconciliations SET status='FAILED',error='control plane restarted during ingress reconciliation',completed_at=now() WHERE status='RUNNING'");
 await pool.query("UPDATE runtime_actions SET status='FAILED',error='control plane restarted during runtime action',completed_at=now() WHERE status='RUNNING'");
 await pool.query("UPDATE node_maintenance_actions SET status='FAILED',error='control plane restarted during node maintenance',completed_at=now() WHERE status='RUNNING'");
-await pool.query("UPDATE nodes SET lifecycle_status='ACTIVE' WHERE lifecycle_status='MAINTENANCE'");
+await recoverHostMaintenance(pool);
+await pool.query(`UPDATE nodes n SET lifecycle_status='ACTIVE' WHERE lifecycle_status='MAINTENANCE'
+  AND NOT EXISTS(SELECT 1 FROM node_host_actions h WHERE h.node_id=n.id AND (h.status IN ('RUNNING','REBOOT_REQUESTED') OR (h.status='UNKNOWN' AND h.acknowledged_at IS NULL)))`);
 await pool.query(
   `UPDATE service_domains
       SET status=CASE WHEN status='DELETING' THEN 'DELETING' ELSE 'PENDING' END,
@@ -562,6 +566,10 @@ registerPlatformUpdateRoutes(app, pool, requireControl);
 registerNodeStorageRoutes(app, nodeStorage, requireControl);
 const fleetMaintenance = new FleetMaintenance(pool,nodeStorage,error=>app.log.warn(error,"fleet maintenance deferred or interrupted"));
 registerFleetRoutes(app,pool,fleetMaintenance,requireControl);
+const infrastructureAlerts=new InfrastructureAlerts(pool,error=>app.log.warn(error,"infrastructure alerts deferred"));
+registerInfrastructureAlertRoutes(app,infrastructureAlerts,requireControl);
+const hostMaintenance=new HostMaintenance(pool,nodeStorage,error=>app.log.warn(error,"host maintenance interrupted"));
+registerHostMaintenanceRoutes(app,hostMaintenance,requireControl);
 registerNodeQualificationRoutes(app, pool, sockets, requireControl);
 registerDomainRoutes(app, pool, sockets, requireControl);
 registerRuntimeControlRoutes(app, pool, sockets, requireControl, dispatchQueued);
@@ -916,6 +924,8 @@ app.get("/v0/agent/ws", { websocket: true }, async (socket, request) => {
 const port = Number(process.env.PORT ?? 4000);
 await app.listen({ host: "0.0.0.0", port });
 fleetMaintenance.start();
+infrastructureAlerts.start();
+hostMaintenance.start();
 
 let domainRetryRunning = false;
 const domainRetryTimer = setInterval(() => {
@@ -930,6 +940,8 @@ domainRetryTimer.unref();
 async function shutdown(): Promise<void> {
   clearInterval(domainRetryTimer);
   await fleetMaintenance.stop();
+  await infrastructureAlerts.stop();
+  await hostMaintenance.stop();
   await mcpHttp?.close();
   await app.close();
   await pool.end();

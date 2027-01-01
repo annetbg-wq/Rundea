@@ -159,7 +159,7 @@ export class NodeStorageService {
     }
   }
 
-  private async request(nodeId: string, payload: Record<string, unknown>): Promise<unknown> {
+  private async request(nodeId: string, payload: Record<string, unknown>,timeoutMs=agentTimeoutMs): Promise<unknown> {
     const socket = this.sockets.get(nodeId);
     if (!socket) throw new Error("node Agent is not connected");
     if ([...this.pending.values()].some(p => p.nodeId === nodeId)) throw new Error("storage request already running");
@@ -168,19 +168,19 @@ export class NodeStorageService {
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
         reject(new Error("Agent storage request timed out; inspect again before retry"));
-      }, agentTimeoutMs);
+      }, timeoutMs);
       this.pending.set(requestId, { nodeId, socket, timer, resolve, reject });
       try { socket.send(JSON.stringify({ type: "nodeStorage", requestId, ...payload })); }
       catch { clearTimeout(timer); this.pending.delete(requestId); reject(new Error("could not send storage command")); }
     });
   }
 
-  private async available(nodeId: string, db: Pool | PoolClient = this.pool, lock = false, requiredCapability = capability): Promise<void> {
+  private async available(nodeId: string, db: Pool | PoolClient = this.pool, lock = false, requiredCapability = capability,allowMaintenance=false): Promise<void> {
     const result = await db.query(
       "SELECT status,lifecycle_status,agent_capabilities FROM nodes WHERE id=$1" + (lock ? " FOR UPDATE" : ""), [nodeId],
     );
     const node = result.rows[0];
-    if (!node || node.status !== "ONLINE" || node.lifecycle_status !== "ACTIVE" || !this.sockets.has(nodeId)) {
+    if (!node || node.status !== "ONLINE" || (node.lifecycle_status !== "ACTIVE" && !(allowMaintenance&&node.lifecycle_status==="MAINTENANCE")) || !this.sockets.has(nodeId)) {
       throw new Error("node must be ACTIVE, ONLINE and connected");
     }
     if (!Array.isArray(node.agent_capabilities) || !node.agent_capabilities.includes(requiredCapability)) {
@@ -190,11 +190,19 @@ export class NodeStorageService {
 
   async inspect(nodeId: string, verifyLegacyPlatformImages=false): Promise<Snapshot> {
     await this.available(nodeId,this.pool,false,verifyLegacyPlatformImages?"legacyPlatformImageProof":capability);
-    return snapshotSchema.parse(await this.request(nodeId, { action: "inspect", ...(verifyLegacyPlatformImages?{verifyLegacyPlatformImages:true}:{}) }));
+    return snapshotSchema.parse(await this.request(nodeId, { action: "inspect", inventoryVersion:2, ...(verifyLegacyPlatformImages?{verifyLegacyPlatformImages:true}:{}) }));
   }
 
+  async hostMaintenanceRequest(nodeId:string,action:"hostMaintenancePlan"|"hostMaintenanceApply"|"hostBootIdentity"|"hostMaintenanceIdle",spec?:object,fingerprint?:string){
+    if(action==="hostMaintenancePlan")await this.available(nodeId,this.pool,false,"nodeHostMaintenance");
+    if(action==="hostBootIdentity"||action==="hostMaintenanceIdle"){
+      const row=(await this.pool.query("SELECT status,agent_capabilities FROM nodes WHERE id=$1",[nodeId])).rows[0];
+      if(row?.status!=="ONLINE"||!Array.isArray(row.agent_capabilities)||!row.agent_capabilities.includes("nodeHostMaintenance"))throw new Error("host boot identity requires a connected compatible Agent");
+    }
+    return this.request(nodeId,{action,...(spec?{hostSpec:spec}:{}),...(fingerprint?{hostFingerprint:fingerprint}:{})},action==="hostMaintenanceApply"?19*60_000:(action==="hostBootIdentity"||action==="hostMaintenanceIdle"?15_000:agentTimeoutMs));
+  }
   async hostInventory(nodeId: string): Promise<HostInventory> {
-    await this.available(nodeId, this.pool, false, "nodeHostInventory");
+    await this.available(nodeId, this.pool, false, "nodeHostInventory",true);
     return hostInventorySchema.parse(await this.request(nodeId, { action: "hostInventory" }));
   }
 

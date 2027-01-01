@@ -28,14 +28,16 @@ export function fleetSignals(row:FleetRow,now=Date.now()){
   const threshold=Number(row.min_free_percent??20);
   const alerts:string[]=[];
   if(row.status!=="ONLINE")alerts.push("OFFLINE");
-  else if(!diskFresh)alerts.push("DISK_TELEMETRY_STALE");
-  if(diskFresh&&percent!==null&&percent<=Math.min(10,threshold))alerts.push("DISK_CRITICAL");
+  else {if(!fresh(row.last_seen_at))alerts.push("HEARTBEAT_STALE");if(!diskFresh)alerts.push("DISK_TELEMETRY_STALE");}
+  if(diskFresh&&percent!==null&&(percent<=Math.min(10,threshold)||(diskFree!==null&&diskFree<2*1024**3)))alerts.push("DISK_CRITICAL");
   else if(diskFresh&&percent!==null&&percent<=threshold)alerts.push("DISK_LOW");
   if(hostFresh&&memoryPercent!==null&&memoryPercent<=10)alerts.push("MEMORY_LOW");
+  if(hostFresh&&Number(row.host_cpu_count)>0&&Number(row.host_load_one)>=1.5*Number(row.host_cpu_count))alerts.push("CPU_PRESSURE");
   const baseline=numberOrNull(row.disk_baseline_available_bytes);
   const growth=diskFresh&&diskFree!==null&&baseline!==null?Math.max(0,baseline-diskFree):null;
   if(growth!==null&&diskTotal&&growth>=Math.max(2*1024**3,0.1*diskTotal))alerts.push("DISK_FAST_GROWTH");
   if(row.last_state==="UNKNOWN")alerts.push("CLEANUP_OUTCOME_UNKNOWN");
+  if(row.host_unknown===true)alerts.push("HOST_MAINTENANCE_UNKNOWN");
   if(row.last_state==="PARTIAL"||row.last_state==="FAILED")alerts.push("MAINTENANCE_ATTENTION");
   return {disk:{totalBytes:diskTotal,availableBytes:diskFree,freePercent:percent,sampledAt:row.disk_sampled_at??null,fresh:diskFresh,
     growthBytes:growth,baselineAt:row.disk_baseline_at??null},
@@ -54,7 +56,8 @@ export async function readFleet(pool:Pool,cursor?:string,workspaceId?:string){
       left(w.name,120) AS workspace_name,n.disk_total_bytes,n.disk_available_bytes,n.disk_sampled_at,
       n.host_memory_total_bytes,n.host_memory_available_bytes,n.host_cpu_count,n.host_load_one,n.host_resource_sampled_at,
       n.disk_baseline_available_bytes,n.disk_baseline_at,
-      p.mode,p.interval_hours,p.min_free_percent,p.prune_build_cache,p.last_attempt_at,p.last_state,p.last_candidate_count,p.last_reclaimed_bytes,p.run_token
+      p.mode,p.interval_hours,p.min_free_percent,p.prune_build_cache,p.last_attempt_at,p.last_state,p.last_candidate_count,p.last_reclaimed_bytes,p.run_token,
+      EXISTS(SELECT 1 FROM node_host_actions h WHERE h.node_id=n.id AND h.status='UNKNOWN' AND h.acknowledged_at IS NULL) AS host_unknown
       FROM nodes n LEFT JOIN workspaces w ON w.id=n.workspace_id LEFT JOIN node_storage_policies p ON p.node_id=n.id
       WHERE n.lifecycle_status<>'ARCHIVED' AND ($1::uuid IS NULL OR n.id>$1) AND ($2::uuid IS NULL OR n.workspace_id=$2)
       ORDER BY n.id LIMIT 101`,[cursor??null,workspaceId??null])).rows;

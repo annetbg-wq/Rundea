@@ -41,4 +41,6 @@ export const migrationFiles = [
   "040_platform_update.sql",
   "041_node_storage_actions.sql",
   "042_node_fleet_maintenance.sql",
+  "043_host_maintenance.sql",
+  "044_infrastructure_alerts.sql",
 ] as const;

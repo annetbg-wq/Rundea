@@ -104,7 +104,18 @@ else
   postgres_id="$RUNDEA_POSTGRES_CONTAINER"
 fi
 [[ -n "$postgres_id" ]] || { echo "restored PostgreSQL container is unavailable" >&2; exit 1; }
-docker exec "$postgres_id" pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null
+# Official Postgres images start a temporary unix-socket-only server during
+# initialization and then stop it. A successful socket pg_isready may be
+# followed by a transient refusal. Wait for the final TCP listener instead.
+postgres_ready=0
+for _attempt in $(seq 1 60); do
+  if docker exec "$postgres_id" pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null 2>&1; then
+    postgres_ready=1
+    break
+  fi
+  sleep 1
+done
+[[ "$postgres_ready" == "1" ]] || { echo "restored PostgreSQL did not become TCP-ready within 60 seconds" >&2; exit 1; }
 
 docker exec -i "$postgres_id"   pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB"   --clean --if-exists --no-owner --no-acl < "$tmp_dir/database.dump"
 
