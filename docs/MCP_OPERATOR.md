@@ -173,3 +173,7 @@ Agent 0.1.31 adds strict `rundea_host_maintenance_plan`, `rundea_host_maintenanc
 - `SYNC_PLATFORM_UPDATER`: existing root-owned timer only, canonical healthy API image and exact registry config digest required. Extract only the two fixed updater files from an isolated, never-started image container. Preserve previous worker and use stable wrapper rollback on first-run failure. After bootstrap, successful future platform switches stage the verified immutable worker script automatically. Do not use this to install an updater on a new host or bypass a failed verification.
 
 Storage inventory negotiates version 2 explicitly: older strict Control Planes receive legacy-compatible snapshot fields during rolling Agent upgrades.
+
+### Infrastructure notifications
+
+The fleet notification inbox persists one active alert episode per node and signal, with a new episode after resolution and recurrence. Every minute the coordinator evaluates up to 100 nodes, opens warning/critical events, and marks conditions resolved only when the relevant measurement is fresh. Read `rundea_infrastructure_alerts_read` (with pagination and optional recent resolved history); `rundea_infrastructure_alert_acknowledge` marks an episode read without changing the server or resolving the issue. Includes offline/stale telemetry, critical/low disk, net disk growth, RAM and CPU load, and uncertain maintenance. Resolved episodes retain 30 days. Notifications are in-app and MCP, not an external email/push channel.

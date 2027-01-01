@@ -153,6 +153,18 @@ export function registerStaticControlMcpTools(server: McpServer, dependencies: M
     async () => request(dependencies, "GET", "/v0/nodes"),
   );
 
+  server.registerTool("rundea_infrastructure_alerts_read",{
+    title:"Read durable infrastructure alerts",
+    description:"Read active warnings and critical notifications across all servers, with unread count. Set activeOnly false to include recent resolved alerts; use nextCursor to page. Stale samples do not silently resolve resource pressure.",
+    inputSchema:z.strictObject({cursor:uuid.optional(),activeOnly:z.boolean().default(true)}),
+    annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  },async({cursor,activeOnly})=>{const q=new URLSearchParams({activeOnly:String(activeOnly)});if(cursor)q.set("cursor",cursor);return request(dependencies,"GET","/v0/infrastructure/alerts?"+q.toString());});
+  server.registerTool("rundea_infrastructure_alert_acknowledge",{
+    title:"Acknowledge one infrastructure notification",
+    description:"Mark a notification read. Does not resolve the underlying issue or alter any server.",
+    inputSchema:z.strictObject({id:uuid}),
+    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  },async({id})=>request(dependencies,"POST",`/v0/infrastructure/alerts/${encodeURIComponent(id)}/acknowledge`,{}));
   server.registerTool("rundea_fleet_read",{
     title:"Read fleet health and maintenance",
     description:"Read up to 100 connected servers, freshness, disk/RAM, CPU count and one-minute load, pressure/growth alerts and policy state. Follow nextCursor for the rest. Optional workspace filter. No deep scan or mutation.",

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import "./node-management.css";
 import { FleetOverview, StorageMaintenancePolicy } from "./FleetOverview";
 import { HostMaintenancePanel } from "./HostMaintenancePanel";
+import { InfrastructureAlertInbox } from "./InfrastructureAlertInbox";
 
 type NodeChoice = { id:string; name:string; status:string; lifecycleStatus:string; agentCapabilities:string[] };
 type Disk = { diskTotalBytes:number; diskAvailableBytes:number; at:string };
@@ -170,6 +171,7 @@ export function NodeManagementPanel({nodes}:{nodes:NodeChoice[]}){
   const node=nodes.find(n=>n.id===selected)??(fleetNode?.id===selected?fleetNode:undefined)??nodes.find(n=>n.status==="ONLINE"&&n.lifecycleStatus==="ACTIVE")??nodes[0];
   const choices=fleetNode&&!nodes.some(n=>n.id===fleetNode.id)?[...nodes,fleetNode]:nodes;
   return <section className="cPanel nmFleet"><div className="cPanelTitle"><div><h2>Infrastructure management</h2></div></div>
+    <InfrastructureAlertInbox/>
     <FleetOverview onSelect={n=>{setFleetNode(n);setSelected(n.id);}}/>
     {node&&<><label>Server <select value={node.id} onChange={e=>setSelected(e.target.value)}>{choices.map(n=><option key={n.id} value={n.id}>{n.name} · {n.status}</option>)}</select></label>
     <NodeManager key={node.id} node={node}/></>}
