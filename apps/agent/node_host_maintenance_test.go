@@ -30,3 +30,11 @@ func TestUpdaterArchiveOnlyFixedRegularFile(t *testing.T){
   if _,err:=updaterArchiveFile(bad,"platform_updater.py");err==nil{t.Fatal("unsafe archive accepted")}
  }
 }
+
+func TestLegacyStorageTransportOmitsNewStrictFields(t *testing.T){
+ code,count:=1,0
+ sample:=nodeStorageSnapshot{Images:[]storageImage{{Tag:"x",PlatformRevision:"revision",PlatformProof:"oci-label",PlatformLegacyCandidate:true}},
+  Containers:[]storageContainer{{Name:"x",StateStatus:"exited",ExitCode:&code,MountCount:&count,CreatedAt:"created",FinishedAt:"finished"}}}
+ sample.legacyTransport()
+ if sample.Images[0].PlatformProof!=""||sample.Images[0].PlatformLegacyCandidate||sample.Images[0].PlatformRevision!="revision"||sample.Containers[0].ExitCode!=nil||sample.Containers[0].MountCount!=nil||sample.Containers[0].StateStatus!=""||sample.Containers[0].CreatedAt!=""||sample.Containers[0].FinishedAt!=""{t.Fatal("legacy strict schema received new fields or lost existing proof")}
+}

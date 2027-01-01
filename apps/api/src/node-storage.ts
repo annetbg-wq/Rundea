@@ -190,7 +190,7 @@ export class NodeStorageService {
 
   async inspect(nodeId: string, verifyLegacyPlatformImages=false): Promise<Snapshot> {
     await this.available(nodeId,this.pool,false,verifyLegacyPlatformImages?"legacyPlatformImageProof":capability);
-    return snapshotSchema.parse(await this.request(nodeId, { action: "inspect", ...(verifyLegacyPlatformImages?{verifyLegacyPlatformImages:true}:{}) }));
+    return snapshotSchema.parse(await this.request(nodeId, { action: "inspect", inventoryVersion:2, ...(verifyLegacyPlatformImages?{verifyLegacyPlatformImages:true}:{}) }));
   }
 
   async hostMaintenanceRequest(nodeId:string,action:"hostMaintenancePlan"|"hostMaintenanceApply"|"hostBootIdentity"|"hostMaintenanceIdle",spec?:object,fingerprint?:string){

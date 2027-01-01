@@ -83,6 +83,7 @@ type nodeStorageCommand struct {
 	Type string `json:"type"`
 	RequestID string `json:"requestId"`
 	Action string `json:"action"`
+	InventoryVersion int `json:"inventoryVersion,omitempty"`
 	HostSpec *hostMaintenanceSpec `json:"hostSpec,omitempty"`
 	HostFingerprint string `json:"hostFingerprint,omitempty"`
 	Candidates []storageCandidate `json:"candidates,omitempty"`
@@ -383,6 +384,17 @@ func applyNodeStorage(ctx context.Context,cfg config,cmd nodeStorageCommand,run 
 	return map[string]any{"removedTags":removed,"removedContainers":removedContainers,"failed":failed,"cachePruned":pruned,"diskBefore":before,"diskAfter":after},nil
 }
 
+// Older Control Planes validate snapshots with strict schemas. Return the
+// previously supported transport fields unless the caller explicitly opts in.
+func (s *nodeStorageSnapshot) legacyTransport() {
+	for i:=range s.Images {
+		s.Images[i].PlatformProof=""
+		s.Images[i].PlatformLegacyCandidate=false
+	}
+	for i:=range s.Containers {
+		c:=&s.Containers[i];c.StateStatus="";c.ExitCode=nil;c.MountCount=nil;c.CreatedAt="";c.FinishedAt=""
+	}
+}
 func runNodeStorage(cfg config,w *writer,cmd nodeStorageCommand) {
 	if !metricDeploymentIDPattern.MatchString(cmd.RequestID){return}
 	send:=func(result any,err error){
@@ -430,6 +442,7 @@ func runNodeStorage(cfg config,w *writer,cmd nodeStorageCommand) {
 			cancel()
 			s.boundDetails()
 		}
+		if err==nil&&cmd.InventoryVersion<2&&!cmd.VerifyLegacyPlatformImages{s.legacyTransport()}
 		send(s,err);return
 	}
 	s,err:=applyNodeStorage(ctx,cfg,cmd,storageDocker);send(s,err)
