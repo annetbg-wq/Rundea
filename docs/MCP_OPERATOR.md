@@ -71,6 +71,12 @@ connections (static token or built-in OAuth operator) expose:
   managed memory, individual container limits/current usage when available,
   Docker images/volume sizes, aggregate storage usage and Agent workdir sizes.
   Docker image sizes share layers; they must not be summed to estimate savings.
+  Agent 0.1.27+ lists top-level/tagged Docker images rather than intermediate
+  build layers (covered by aggregate usage), supports up to 1,024 rows per
+  detail section and preserves aggregate measurements if detail bounds are
+  exceeded. An explicit `cleanupInventoryComplete: false` blocks cleanup
+  planning; inspect `inventoryWarnings` rather than treating empty arrays as
+  proof that inventory is empty.
 - `rundea_node_storage_cleanup_plan`: returns a five-minute, node-bound
   plan of exact image tags and IDs that are known historical deployments
   outside the three-version rollback window. The local Agent retention list

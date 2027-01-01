@@ -78,3 +78,26 @@ test("plans are node-bound, one-shot, revalidated and only exact tags reach the 
   await assert.rejects(service.apply(node, fresh.planId), /unknown, expired/);
   assert.equal(applied, 1);
 });
+
+test("large inventories remain readable and incomplete inventory cannot produce a cleanup plan", async () => {
+  const large = snapshotSchema.parse({
+    ...snapshot, images: Array.from({ length: 350 }, (_, i) => ({
+      tag: `example/image:${i}`, imageId: id("a"), size: "100MB",
+    })), cleanupInventoryComplete: true, inventoryWarnings: [],
+  });
+  assert.equal(large.images.length, 350);
+  const partial = snapshotSchema.parse({
+    ...snapshot, cleanupInventoryComplete: false, inventoryWarnings: ["images: storage listing exceeds safe row limit"],
+  });
+  assert.deepEqual(selectStorageCandidates(partial, eligible), []);
+  const pool = { query: async () => ({ rows: [{ status: "ONLINE", lifecycle_status: "ACTIVE", agent_capabilities: ["nodeStorage"] }] }) } as unknown as Pool;
+  const sockets = new Map();
+  const service = new NodeStorageService(pool, sockets);
+  const socket = { send(raw: string) {
+    service.accept(node, socket, { type: "nodeStorage", requestId: JSON.parse(raw).requestId, ok: true, result: partial });
+  } };
+  sockets.set(node, socket);
+  assert.equal((await service.inspect(node)).disk.diskAvailableBytes, disk.diskAvailableBytes);
+  await assert.rejects(service.plan(node, false), /cleanup inventory incomplete/);
+  await assert.rejects(service.plan(node, true), /cleanup inventory incomplete/);
+});

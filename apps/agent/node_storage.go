@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const maxStorageRows = 256
+const maxStorageRows = 1024
 const maxStorageOutput = 512 * 1024
 
 var storageImageID = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -63,6 +63,8 @@ type nodeStorageSnapshot struct {
 	Containers []storageContainer `json:"containers"`
 	Volumes []storageVolume `json:"volumes"`
 	RetainedDeploymentIDs []string `json:"retainedDeploymentIds"`
+	CleanupInventoryComplete bool `json:"cleanupInventoryComplete"`
+	InventoryWarnings []string `json:"inventoryWarnings"`
 	WorkdirKiB map[string]uint64 `json:"workdirKiB"`
 }
 type nodeStorageCommand struct {
@@ -112,7 +114,10 @@ func storageMemoryAvailable() (uint64,error) {
 }
 
 func storageImages(ctx context.Context, run storageRunner) ([]storageImage,error) {
-	out,err:=run(ctx,"image","ls","--all","--no-trunc","--format","{{.ID}}|{{.Repository}}|{{.Tag}}|{{.Size}}"); if err!=nil{return nil,err}
+	// The default listing includes tagged images and top-level dangling images.
+	// --all also expands intermediate build layers, which are not individually
+	// removable deployment tags and can overwhelm the operator inventory.
+	out,err:=run(ctx,"image","ls","--no-trunc","--format","{{.ID}}|{{.Repository}}|{{.Tag}}|{{.Size}}"); if err!=nil{return nil,err}
 	lines,err:=storageLines(out);if err!=nil{return nil,err}
 	result:=make([]storageImage,0,len(lines))
 	for _,line:=range lines {
@@ -220,12 +225,28 @@ func storageSnapshot(ctx context.Context,cfg config,run storageRunner) (nodeStor
 	s.SystemReserveBytes=systemReserveBytes(s.MemoryTotalBytes)
 	if s.MemoryTotalBytes>s.ManagedCommittedBytes+s.SystemReserveBytes{s.BuildHeadroomBytes=s.MemoryTotalBytes-s.ManagedCommittedBytes-s.SystemReserveBytes}
 	s.Summary,err=storageSummaries(ctx,run);if err!=nil{return s,err}
-	s.Images,err=storageImages(ctx,run);if err!=nil{return s,err}
-	s.Containers,err=storageContainers(ctx,run,true);if err!=nil{return s,err}
+	// A large or unavailable detail section must not hide physical disk/RAM or
+	// the aggregate Docker usage. Mark partial evidence explicitly; never use
+	// it to approve deletion.
+	s.CleanupInventoryComplete=true
+	s.InventoryWarnings=[]string{}
+	s.Images,err=storageImages(ctx,run)
+	if err!=nil{s.Images=[]storageImage{};s.markIncomplete("images: "+err.Error())}
+	s.Containers,err=storageContainers(ctx,run,true)
+	if err!=nil{s.Containers=[]storageContainer{};s.markIncomplete("containers: "+err.Error())}
 	s.Volumes=[]storageVolume{}
-	if out,e:=run(ctx,"system","df","--verbose");e==nil{s.Volumes=parseStorageVolumes(out)}
-	protected,err:=storageProtected(cfg);if err!=nil{return s,err}
-	s.RetainedDeploymentIDs=[]string{};for id:=range protected {s.RetainedDeploymentIDs=append(s.RetainedDeploymentIDs,id)}
+	if out,e:=run(ctx,"system","df","--verbose");e==nil{
+		s.Volumes=parseStorageVolumes(out)
+		for _,row:=range s.Summary{
+			if row.Type=="Local Volumes"{
+				count,parseErr:=strconv.Atoi(row.TotalCount)
+				if parseErr!=nil||count!=len(s.Volumes){s.InventoryWarnings=append(s.InventoryWarnings,"volume details unavailable or incomplete; aggregate usage is shown")}
+			}
+		}
+	}else{s.InventoryWarnings=append(s.InventoryWarnings,"volume details unavailable; aggregate usage is shown")}
+	protected,err:=storageProtected(cfg)
+	s.RetainedDeploymentIDs=[]string{}
+	if err!=nil{s.markIncomplete("retained deployment details unavailable")}else{for id:=range protected {s.RetainedDeploymentIDs=append(s.RetainedDeploymentIDs,id)}}
 	s.WorkdirKiB=map[string]uint64{}
 	for _,name:=range []string{"deployments","addons","runtime-router"} {
 		path:=filepath.Join(cfg.WorkDir,name);if _,e:=os.Stat(path);e!=nil{continue}
@@ -233,7 +254,24 @@ func storageSnapshot(ctx context.Context,cfg config,run storageRunner) (nodeStor
 		cmd:=exec.CommandContext(ctx,"du","-skx","--",path);cmd.Stdout=&output
 		if cmd.Run()==nil {f:=strings.Fields(output.String());if len(f)>0 {if n,e:=strconv.ParseUint(f[0],10,64);e==nil&&n<=maxSafeMetricCounter{s.WorkdirKiB[name]=n}}}
 	}
+	s.boundDetails()
 	return s,nil
+}
+
+func (s *nodeStorageSnapshot) markIncomplete(warning string) {
+	s.CleanupInventoryComplete=false
+	s.InventoryWarnings=append(s.InventoryWarnings,warning)
+}
+
+func (s *nodeStorageSnapshot) boundDetails() {
+	payload,err:=json.Marshal(s)
+	// Leave room for the WebSocket response envelope.
+	if err==nil&&len(payload)<=maxStorageOutput-1024{return}
+	s.Images=[]storageImage{}
+	s.Containers=[]storageContainer{}
+	s.Volumes=[]storageVolume{}
+	s.RetainedDeploymentIDs=[]string{}
+	s.markIncomplete("combined inventory exceeded safe response size; aggregate usage is shown")
 }
 
 func safeStorageCandidates(candidates []storageCandidate, images []storageImage, containers []storageContainer, protected map[string]bool) error {
