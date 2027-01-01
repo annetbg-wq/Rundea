@@ -19,7 +19,7 @@ func TestDockerBuildCommandArgsSortsPassesValuesAndAppliesGuardrails(t *testing.
 		"--memory-swap", "1024m",
 		"--cpu-period", "100000",
 		"--cpu-quota", "100000",
-		"--pull", "-f", "apps/web/Dockerfile", "-t", "rundea/test:build",
+		"--force-rm", "--pull", "-f", "apps/web/Dockerfile", "-t", "rundea/test:build",
 		"--build-arg", "NEXT_PUBLIC_API_URL=https://api.example.com",
 		"--build-arg", "ZETA=2",
 		".",

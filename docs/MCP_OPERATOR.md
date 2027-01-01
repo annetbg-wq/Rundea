@@ -97,10 +97,28 @@ confirmation text is a deliberate confirmation, **not** an independent
 proof of human identity; MCP clients must request operator consent. Do not
 invoke the destructive tool without that consent.
 
-No arbitrary commands, Docker socket exposure, volume/database/container
-deletion, global system prune, or forced image removal. Build-cache cleanup
+No arbitrary commands, Docker socket exposure, volume/database deletion,
+arbitrary runtime container removal, global system prune, or forced image removal. Build-cache cleanup
 is optional and only removes dangling unused cache; later builds may take
 longer. The actual freed disk can differ from nominal image sizes. The
 automatic retention window is now current + two previous deployment
 revisions (three total); old Agent retention metadata may conservatively
 protect four until another successful deployment rotates it.
+
+Agent 0.1.28 adds two explicitly opt-in plan flags:
+- `includePlatformImages`: exact canonical registry tags only. Protect the
+  running healthy Compose API/Web pair, two successful predecessor pairs from
+  the host update history, the advertised next revision, all referenced images,
+  unknown revision labels, and images built at or after the oldest retained
+  pair. Missing evidence disables platform cleanup. Apply takes a session
+  shared advisory lock used by the host updater and rejects pending updates.
+- `includeFailedBuildContainers`: only a uniquely correlated failed deployment
+  builder ID in the recorded build stream at the container creation time,
+  combined with an exact unchanged exited/nonzero, unlabelled, mount-free,
+  non-restarting Docker fingerprint (no published ports or privileged mode).
+  Unknown/ambiguous containers, paused services and all volumes remain
+  protected. Removal uses the full ID, without force or volume removal.
+  Future Docker builds use `--force-rm` to remove intermediate containers even
+  when a build fails; abrupt daemon/client interruptions may still leave residue.
+Both sections are displayed separately in the plan and require the existing
+explicit approval. No automatic destructive action is performed on upgrade.

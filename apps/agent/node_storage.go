@@ -28,6 +28,8 @@ type storageImage struct {
 	Tag string `json:"tag"`
 	ImageID string `json:"imageId"`
 	Size string `json:"size"`
+	PlatformRevision string `json:"platformRevision,omitempty"`
+	PlatformCreatedAt string `json:"platformCreatedAt,omitempty"`
 }
 type storageContainer struct {
 	ID string `json:"id"`
@@ -38,6 +40,8 @@ type storageContainer struct {
 	MemoryUsageBytes *uint64 `json:"memoryUsageBytes,omitempty"`
 	WritableSize string `json:"writableSize"`
 	Managed bool `json:"managed"`
+	PlatformRole string `json:"platformRole,omitempty"`
+	BuildResidue *storageBuildResidue `json:"buildResidue,omitempty"`
 }
 type storageSummary struct {
 	Type string `json:"Type"`
@@ -65,6 +69,7 @@ type nodeStorageSnapshot struct {
 	RetainedDeploymentIDs []string `json:"retainedDeploymentIds"`
 	CleanupInventoryComplete bool `json:"cleanupInventoryComplete"`
 	InventoryWarnings []string `json:"inventoryWarnings"`
+	ExtendedCleanupSupported bool `json:"extendedCleanupSupported"`
 	WorkdirKiB map[string]uint64 `json:"workdirKiB"`
 }
 type nodeStorageCommand struct {
@@ -74,6 +79,9 @@ type nodeStorageCommand struct {
 	Candidates []storageCandidate `json:"candidates,omitempty"`
 	PruneBuildCache bool `json:"pruneBuildCache,omitempty"`
 	CacheFingerprint string `json:"cacheFingerprint,omitempty"`
+	PlatformPolicy *storagePlatformPolicy `json:"platformPolicy,omitempty"`
+	PlatformCandidates []storageCandidate `json:"platformCandidates,omitempty"`
+	BuildCandidates []storageBuildCandidate `json:"buildCandidates,omitempty"`
 }
 
 type storageRunner func(context.Context, ...string) (string, error)
@@ -125,6 +133,7 @@ func storageImages(ctx context.Context, run storageRunner) ([]storageImage,error
 		if len(f)!=4 || !storageImageID.MatchString(f[0]) || len(f[1])+len(f[2])>256 || len(f[3])>40 { return nil,errors.New("invalid Docker image inventory row") }
 		result=append(result,storageImage{Tag:f[1]+":"+f[2],ImageID:f[0],Size:f[3]})
 	}
+	storagePlatformMetadata(ctx,run,result)
 	return result,nil
 }
 
@@ -140,18 +149,19 @@ func storageContainers(ctx context.Context,run storageRunner, withStats bool) ([
 		result=append(result,storageContainer{ID:f[0],Name:f[1],WritableSize:f[2]})
 	}
 	if len(ids)==0{return result,nil}
-	args:=[]string{"inspect","--type","container","--format",`{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.Memory}}|{{index .Config.Labels "rundea.managed"}}`}
+	args:=[]string{"inspect","--type","container","--format",storageContainerInspectFormat}
 	out,err=run(ctx,append(args,ids...)...);if err!=nil{return nil,err}
 	inspections,err:=storageLines(out);if err!=nil||len(inspections)!=len(ids){return nil,errors.New("incomplete Docker container inspection")}
 	byID:=map[string]int{};for i,id:=range ids{byID[id]=i}
 	seen:=map[string]bool{}
 	for _,line:=range inspections {
 		f:=strings.Split(line,"|")
-		if len(f)!=5||!storageImageID.MatchString(f[1])||(f[2]!="true"&&f[2]!="false"){return nil,errors.New("invalid Docker container inspection")}
+		if len(f)!=23||!storageImageID.MatchString(f[1])||(f[2]!="true"&&f[2]!="false"){return nil,errors.New("invalid Docker container inspection")}
 		i,ok:=byID[f[0]];if !ok||seen[f[0]]{return nil,errors.New("unexpected Docker container inspection")}
 		seen[f[0]]=true
 		memory,e:=strconv.ParseUint(f[3],10,64);if e!=nil||memory>maxSafeMetricCounter{return nil,errors.New("invalid Docker memory limit")}
 		result[i].ImageID=f[1];result[i].Running=f[2]=="true";result[i].MemoryLimitBytes=memory;result[i].Managed=f[4]=="true"
+		parseStorageContainerDetails(&result[i],f,time.Now())
 	}
 	if withStats {
 		var active []string;for _,c:=range result{if c.Running{active=append(active,c.ID)}}
@@ -229,6 +239,7 @@ func storageSnapshot(ctx context.Context,cfg config,run storageRunner) (nodeStor
 	// the aggregate Docker usage. Mark partial evidence explicitly; never use
 	// it to approve deletion.
 	s.CleanupInventoryComplete=true
+	s.ExtendedCleanupSupported=true
 	s.InventoryWarnings=[]string{}
 	s.Images,err=storageImages(ctx,run)
 	if err!=nil{s.Images=[]storageImage{};s.markIncomplete("images: "+err.Error())}
@@ -299,21 +310,43 @@ func applyNodeStorage(ctx context.Context,cfg config,cmd nodeStorageCommand,run 
 	images,err:=storageImages(ctx,run);if err!=nil{return nil,err}
 	containers,err:=storageContainers(ctx,run,false);if err!=nil{return nil,err}
 	protected,err:=storageProtected(cfg);if err!=nil{return nil,err}
+	if len(cmd.Candidates)+len(cmd.PlatformCandidates)+len(cmd.BuildCandidates)>64{return nil,errors.New("too many cleanup candidates")}
 	if err=safeStorageCandidates(cmd.Candidates,images,containers,protected);err!=nil{return nil,err}
+	if len(cmd.PlatformCandidates)>0{
+		allowed,e:=platformStorageCandidates(images,containers,cmd.PlatformPolicy);if e!=nil{return nil,e}
+		seen:=map[string]bool{}
+		for _,c:=range cmd.PlatformCandidates{
+			if !storageImageID.MatchString(c.ImageID)||allowed[c.Tag]!=c.ImageID||seen[c.Tag]{return nil,errors.New("stale or protected platform cleanup candidate")}
+			seen[c.Tag]=true
+		}
+	}
+	seenBuild:=map[string]bool{}
+	for _,candidate:=range cmd.BuildCandidates{
+		matched:=false
+		for _,c:=range containers{if matchStorageBuildCandidate(c,candidate){matched=true;break}}
+		if !matched||seenBuild[candidate.ID]{return nil,errors.New("stale or protected build container")}
+		seenBuild[candidate.ID]=true
+	}
 	if cmd.PruneBuildCache {
 		summary,e:=storageSummaries(ctx,run);if e!=nil{return nil,e}
 		if cmd.CacheFingerprint==""||storageCacheFingerprint(summary)!=cmd.CacheFingerprint{return nil,errors.New("build cache changed; generate a new plan")}
 	}
 	root,err:=run(ctx,"info","--format","{{.DockerRootDir}}");if err!=nil||!filepath.IsAbs(root)||strings.ContainsAny(root,"\r\n\x00"){return nil,errors.New("Docker root filesystem unavailable")}
 	before,err:=sampleNodeDisk(root,time.Now());if err!=nil{return nil,err}
-	removed:=[]string{};failed:=[]string{}
-	for _,c:=range cmd.Candidates{
+	removed:=[]string{};removedContainers:=[]string{};failed:=[]string{}
+	for _,c:=range append(cmd.Candidates,cmd.PlatformCandidates...){
 		// Verify exact tag identity again; Docker refuses removal when a
 		// container depends on the image. Never use --force or image ID rm.
 		current,e:=run(ctx,"image","inspect","--format","{{.Id}}",c.Tag)
 		if e!=nil||current!=c.ImageID{failed=append(failed,c.Tag);continue}
 		if _,e=run(ctx,"image","rm",c.Tag);e!=nil{failed=append(failed,c.Tag);continue}
 		removed=append(removed,c.Tag)
+	}
+	for _,c:=range cmd.BuildCandidates{
+		if !recheckStorageBuildCandidate(ctx,run,c){failed=append(failed,c.ID);continue}
+		// No force, no -v, no prune: Docker refuses to remove running containers.
+		if _,e:=run(ctx,"container","rm",c.ID);e!=nil{failed=append(failed,c.ID);continue}
+		removedContainers=append(removedContainers,c.ID)
 	}
 	pruned:=false
 	if cmd.PruneBuildCache{
@@ -322,8 +355,8 @@ func applyNodeStorage(ctx context.Context,cfg config,cmd nodeStorageCommand,run 
 		if _,err=run(ctx,"builder","prune","--force");err==nil{pruned=true}else{failed=append(failed,"build-cache")}
 	}
 	after,err:=sampleNodeDisk(root,time.Now())
-	if err!=nil{return map[string]any{"removedTags":removed,"failed":failed,"cachePruned":pruned,"diskBefore":before,"diskAfterUnavailable":true},nil}
-	return map[string]any{"removedTags":removed,"failed":failed,"cachePruned":pruned,"diskBefore":before,"diskAfter":after},nil
+	if err!=nil{return map[string]any{"removedTags":removed,"removedContainers":removedContainers,"failed":failed,"cachePruned":pruned,"diskBefore":before,"diskAfterUnavailable":true},nil}
+	return map[string]any{"removedTags":removed,"removedContainers":removedContainers,"failed":failed,"cachePruned":pruned,"diskBefore":before,"diskAfter":after},nil
 }
 
 func runNodeStorage(cfg config,w *writer,cmd nodeStorageCommand) {

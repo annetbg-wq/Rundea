@@ -4,6 +4,7 @@ import type { Pool, PoolClient } from "pg";
 import * as z from "zod/v4";
 import type { AgentEvent } from "@rundea/contracts";
 import { runtimeArtifactRetentionLimit } from "./runtime-retention";
+import { platformTagPattern, readPlatformPolicy, selectPlatformCandidates, buildContainerEvidence, matchFailedBuildContainers, type PlatformPolicy, type PlatformCandidate, type BuildCandidate } from "./node-storage-policy";
 
 const capability = "nodeStorage";
 const maxRows = 1024;
@@ -19,10 +20,12 @@ const disk = z.strictObject({ diskTotalBytes: counter, diskAvailableBytes: count
 const summary = z.strictObject({
   Type: bounded(40), TotalCount: bounded(20), Active: bounded(20), Size: bounded(40), Reclaimable: bounded(80),
 });
-const image = z.strictObject({ tag: bounded(300), imageId, size: bounded(40) });
+const image = z.strictObject({ tag: bounded(300), imageId, size: bounded(40), platformRevision: z.string().regex(/^[0-9a-f]{40}$/).optional(), platformCreatedAt: bounded(64).optional() });
 const container = z.strictObject({
   id: z.string().regex(/^[0-9a-f]{64}$/), imageId, name: bounded(128), running: z.boolean(),
   memoryLimitBytes: counter, memoryUsageBytes: counter.optional(), writableSize: bounded(128), managed: z.boolean(),
+  platformRole: z.enum(["api","web"]).optional(),
+  buildResidue: z.strictObject({ createdAt: bounded(64), finishedAt: bounded(64), exitCode: z.number().int().min(1).max(255) }).optional(),
 });
 export const snapshotSchema = z.strictObject({
   disk,
@@ -35,20 +38,23 @@ export const snapshotSchema = z.strictObject({
   retainedDeploymentIds: z.array(uuid).max(maxRows),
   cleanupInventoryComplete: z.boolean().optional(),
   inventoryWarnings: z.array(bounded(300)).max(8).optional(),
+  extendedCleanupSupported: z.boolean().optional(),
   workdirKiB: z.strictObject({ deployments: counter.optional(), addons: counter.optional(), "runtime-router": counter.optional() }),
 });
 const applySchema = z.strictObject({
-  removedTags: z.array(z.string().regex(tagPattern)).max(maxCandidates),
+  removedTags: z.array(z.string().refine(tag => tagPattern.test(tag) || platformTagPattern.test(tag))).max(maxCandidates),
+  removedContainers: z.array(z.string().regex(/^[0-9a-f]{64}$/)).max(maxCandidates).optional(),
   failed: z.array(bounded(300)).max(maxCandidates + 1),
   cachePruned: z.boolean(), diskBefore: disk,
   diskAfter: disk.optional(), diskAfterUnavailable: z.boolean().optional(),
 });
-type Snapshot = z.infer<typeof snapshotSchema>;
+export type Snapshot = z.infer<typeof snapshotSchema>;
 type Candidate = { tag: string; imageId: string; serviceName: string; size: string };
 type EligibleArtifact = { id: string; image_id: string; service_name: string };
 type Plan = {
   planId: string; nodeId: string; expiresAt: number; candidates: Candidate[];
   pruneBuildCache: boolean; cacheFingerprint: string;
+  platformPolicy: PlatformPolicy | null; platformCandidates: PlatformCandidate[]; buildCandidates: BuildCandidate[];
 };
 type Socket = { send(payload: string): void };
 type Pending = { nodeId: string; socket: Socket; resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> };
@@ -157,14 +163,30 @@ export class NodeStorageService {
     return snapshotSchema.parse(await this.request(nodeId, { action: "inspect" }));
   }
 
-  async plan(nodeId: string, pruneBuildCache: boolean) {
+  async plan(nodeId: string, pruneBuildCache: boolean, includePlatformImages = false, includeFailedBuildContainers = false) {
     if (this.busy.has(nodeId)) throw new Error("storage cleanup is running");
     const snapshot = await this.inspect(nodeId);
     if (snapshot.cleanupInventoryComplete === false) throw new Error("cleanup inventory incomplete; inspect the warnings and retry; nothing was deleted");
+    if ((includePlatformImages || includeFailedBuildContainers) && snapshot.extendedCleanupSupported !== true) {
+      throw new Error("extended storage cleanup requires Agent 0.1.28 or later");
+    }
     const candidates = selectStorageCandidates(snapshot, await eligibleArtifacts(this.pool, nodeId));
+    const platformPolicy = includePlatformImages ? await readPlatformPolicy(this.pool) : null;
+    const platform = includePlatformImages ? selectPlatformCandidates(snapshot, platformPolicy) : { candidates: [], warning: undefined };
+    const platformCandidates = platform.candidates.slice(0, maxCandidates-candidates.length);
+    const evidence = includeFailedBuildContainers ? buildContainerEvidence(snapshot) : [];
+    const matches = await matchFailedBuildContainers(this.pool, nodeId, evidence);
+    const buildCandidates: BuildCandidate[] = [];
+    for (const item of evidence) {
+      const deploymentId = matches.get(item.id);
+      const container = snapshot.containers.find(c=>c.id===item.id);
+      if (deploymentId && uuid.safeParse(deploymentId).success && container && buildCandidates.length+candidates.length+platformCandidates.length<maxCandidates) {
+        buildCandidates.push({...item,deploymentId,name:container.name,writableSize:container.writableSize});
+      }
+    }
     const cacheFingerprint = buildCacheFingerprint(snapshot);
     if (pruneBuildCache && !cacheFingerprint) throw new Error("build cache inventory unavailable; refuse cleanup");
-    const plan: Plan = { nodeId, planId: randomUUID(), expiresAt: Date.now() + expiryMs, candidates, pruneBuildCache, cacheFingerprint };
+    const plan: Plan = { nodeId, planId: randomUUID(), expiresAt: Date.now() + expiryMs, candidates, pruneBuildCache, cacheFingerprint, platformPolicy, platformCandidates, buildCandidates };
     for (const [key, p] of this.plans) {
       if (p.expiresAt <= Date.now() || p.nodeId === nodeId) this.plans.delete(key);
     }
@@ -173,11 +195,15 @@ export class NodeStorageService {
     return {
       planId: plan.planId, nodeId, expiresAt: new Date(plan.expiresAt).toISOString(),
       keepLatest: runtimeArtifactRetentionLimit, candidates, pruneBuildCache,
+      platformCandidates, buildCandidates, platformRetainedRevisions: platformPolicy?.retainedRevisions ?? [],
+      ...(platform.warning ? { platformWarning: platform.warning } : {}),
       buildCache: snapshot.summary.find(row => row.Type === "Build Cache"),
-      disk: snapshot.disk, protectedContainers: snapshot.containers.length,
+      disk: snapshot.disk, protectedContainers: snapshot.containers.length-buildCandidates.length,
       notes: [
         "Only exact old Rundea tags with no running or stopped container reference.",
-        "No volumes, databases, containers, external images, or host files are deleted.",
+        "No volumes, databases, ordinary runtime containers, external images, or host files are deleted.",
+        ...(includePlatformImages ? ["Only verified older platform image tags; current and two successful predecessors are protected, as are referenced and newer tags."] : []),
+        ...(includeFailedBuildContainers ? ["Only individually correlated failed-build containers with an unchanged mount-free exited fingerprint; unknown and ambiguous containers are protected."] : []),
         "Image sizes include shared layers; actual reclaimed bytes are measured after execution.",
         ...(pruneBuildCache ? ["Unused dangling Docker build cache on this node may be removed; rebuilds may take longer."] : []),
         "Existing Agent-retained artifacts are additionally protected even if the local retention list is longer.",
@@ -191,9 +217,19 @@ export class NodeStorageService {
     if (this.busy.has(nodeId)) throw new Error("storage cleanup is already running");
     this.busy.add(nodeId);
     let reserved = false;
+    let inTransaction = false;
+    let sharedLock = false;
     const client = await this.pool.connect().catch(error => { this.busy.delete(nodeId); throw error; });
     try {
       await client.query("BEGIN");
+      inTransaction = true;
+      await client.query("SET LOCAL lock_timeout='10s'");
+      // Session lock survives COMMIT until the Agent returns. The host platform
+      // updater already takes the corresponding exclusive transaction lock.
+      await client.query("SELECT pg_advisory_lock_shared(72616370125::bigint)");
+      sharedLock = true;
+      const platformBusy = await client.query("SELECT EXISTS(SELECT 1 FROM platform_update_jobs WHERE status IN ('QUEUED','RUNNING','RECOVERY_REQUIRED')) AS platform_busy");
+      if (platformBusy.rows[0]?.platform_busy) throw new Error("platform update pending or active; retry later");
       await this.available(nodeId, client, true);
       if (plan.expiresAt <= Date.now()) throw new Error("cleanup plan expired; generate a new plan");
       const work = await client.query(
@@ -204,34 +240,47 @@ export class NodeStorageService {
       if (work.rows[0]?.busy) throw new Error("node has a queued deployment or active operation; retry later");
       const current = new Map((await eligibleArtifacts(client, nodeId)).map(row => [`rundea/${row.id}:build`, row.image_id]));
       if (plan.candidates.some(c => current.get(c.tag) !== c.imageId)) throw new Error("deployment history changed; generate a new plan");
+      if (plan.platformCandidates.length && JSON.stringify(await readPlatformPolicy(client)) !== JSON.stringify(plan.platformPolicy)) {
+        throw new Error("platform update history changed; generate a new plan");
+      }
+      const matchedBuilds=await matchFailedBuildContainers(client,nodeId,plan.buildCandidates);
+      if (plan.buildCandidates.some(c=>matchedBuilds.get(c.id)!==c.deploymentId)) {
+        throw new Error("failed-build provenance changed; generate a new plan");
+      }
       await client.query("UPDATE nodes SET lifecycle_status='MAINTENANCE' WHERE id=$1 AND lifecycle_status='ACTIVE'", [nodeId]);
       await client.query("COMMIT");
-      reserved = true;
-    } catch (error) {
-      await client.query("ROLLBACK");
-      this.busy.delete(nodeId);
-      throw error;
-    } finally { client.release(); }
-
-    // One-shot plan. Never replay after a timeout or partial success.
-    this.plans.delete(planId);
-    try {
+      inTransaction=false;
+      reserved=true;
+      // One-shot plan. Never replay after a timeout or partial success.
+      this.plans.delete(planId);
       const result = applySchema.parse(await this.request(nodeId, {
         action: "apply", candidates: plan.candidates.map(({ tag, imageId }) => ({ tag, imageId })),
+        ...(plan.platformCandidates.length ? { platformPolicy:plan.platformPolicy, platformCandidates:plan.platformCandidates.map(({tag,imageId})=>({tag,imageId})) } : {}),
+        ...(plan.buildCandidates.length ? { buildCandidates:plan.buildCandidates.map(({id,imageId,deploymentId,createdAt,finishedAt,exitCode})=>({id,imageId,deploymentId,createdAt,finishedAt,exitCode})) } : {}),
         pruneBuildCache: plan.pruneBuildCache, cacheFingerprint: plan.cacheFingerprint,
       }));
       return { planId, nodeId, ...result, reclaimedBytes: result.diskAfter
         ? Math.max(0, result.diskAfter.diskAvailableBytes - result.diskBefore.diskAvailableBytes) : null };
     } finally {
-      try { if (reserved) await this.pool.query("UPDATE nodes SET lifecycle_status='ACTIVE' WHERE id=$1 AND lifecycle_status='MAINTENANCE'", [nodeId]); }
-      finally { this.busy.delete(nodeId); }
+      let destroyConnection=false;
+      try {
+        if (inTransaction) await client.query("ROLLBACK");
+        if (reserved) await client.query("UPDATE nodes SET lifecycle_status='ACTIVE' WHERE id=$1 AND lifecycle_status='MAINTENANCE'", [nodeId]);
+        if (sharedLock) await client.query("SELECT pg_advisory_unlock_shared(72616370125::bigint)");
+      } catch (error) {
+        destroyConnection=true;
+        throw error;
+      } finally {
+        client.release(destroyConnection);
+        this.busy.delete(nodeId);
+      }
     }
   }
 }
 
 export function registerNodeStorageRoutes(app: FastifyInstance, storage: NodeStorageService, requireControl: PreHandler) {
   const params = z.strictObject({ nodeId: uuid });
-  const planInput = z.strictObject({ pruneBuildCache: z.boolean().default(false) });
+  const planInput = z.strictObject({ pruneBuildCache: z.boolean().default(false), includePlatformImages: z.boolean().default(false), includeFailedBuildContainers: z.boolean().default(false) });
   const applyInput = z.strictObject({ planId: uuid, confirmation: z.literal("DELETE_UNUSED_ARTIFACTS") });
   const options = { preHandler: requireControl };
   app.get("/v0/nodes/:nodeId/storage", options, async (request, reply) => {
@@ -241,7 +290,8 @@ export function registerNodeStorageRoutes(app: FastifyInstance, storage: NodeSto
   app.post("/v0/nodes/:nodeId/storage/plan", options, async (request, reply) => {
     try {
       const { nodeId } = params.parse(request.params);
-      return await storage.plan(nodeId, planInput.parse(request.body).pruneBuildCache);
+      const input = planInput.parse(request.body);
+      return await storage.plan(nodeId, input.pruneBuildCache, input.includePlatformImages, input.includeFailedBuildContainers);
     } catch (error) { return reply.code(409).send({ error: error instanceof Error ? error.message.slice(0, 500) : "storage plan failed" }); }
   });
   app.post("/v0/nodes/:nodeId/storage/apply", options, async (request, reply) => {
@@ -250,7 +300,7 @@ export function registerNodeStorageRoutes(app: FastifyInstance, storage: NodeSto
       const { planId } = applyInput.parse(request.body);
       request.log.info({ nodeId, planId }, "operator confirmed storage cleanup plan");
       const result = await storage.apply(nodeId, planId);
-      request.log.info({ nodeId, planId, removedTags: result.removedTags, failed: result.failed, reclaimedBytes: result.reclaimedBytes }, "storage cleanup result");
+      request.log.info({ nodeId, planId, removedTags: result.removedTags, removedContainers:result.removedContainers, failed: result.failed, reclaimedBytes: result.reclaimedBytes }, "storage cleanup result");
       return result;
     } catch (error) {
       request.log.warn({ err: error instanceof Error ? error.message.slice(0, 500) : "storage cleanup failed" }, "storage cleanup rejected or failed");

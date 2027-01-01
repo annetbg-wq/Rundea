@@ -168,18 +168,18 @@ export function registerStaticControlMcpTools(server: McpServer, dependencies: M
     "rundea_node_storage_cleanup_plan",
     {
       title: "Prepare a safe node storage cleanup plan",
-      description: "Preview old unreferenced Rundea image tags outside the retained rollback window. Optionally include unused dangling build cache. Nothing is deleted. Show the plan and ask the human operator before applying it.",
-      inputSchema: z.strictObject({ nodeId: uuid, pruneBuildCache: z.boolean().default(false) }),
+      description: "Preview old unreferenced Rundea deployment images. Explicitly opt into old platform images, confirmed failed-build container residues, or unused dangling build cache. Nothing is deleted. Show the plan and ask the human operator before applying it.",
+      inputSchema: z.strictObject({ nodeId: uuid, pruneBuildCache: z.boolean().default(false), includePlatformImages: z.boolean().default(false), includeFailedBuildContainers: z.boolean().default(false) }),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ nodeId, pruneBuildCache }) => request(dependencies, "POST", `/v0/nodes/${encodeURIComponent(nodeId)}/storage/plan`, { pruneBuildCache }),
+    async ({ nodeId, pruneBuildCache, includePlatformImages, includeFailedBuildContainers }) => request(dependencies, "POST", `/v0/nodes/${encodeURIComponent(nodeId)}/storage/plan`, { pruneBuildCache, includePlatformImages, includeFailedBuildContainers }),
   );
 
   server.registerTool(
     "rundea_node_storage_cleanup_apply",
     {
       title: "Apply confirmed node storage cleanup",
-      description: "Apply only a fresh, previously displayed plan after explicit operator confirmation. The plan is bound to the node, one-shot, and revalidated; running and stopped containers, retained rollback artifacts, volumes and databases are protected. Never call without human agreement to the specific plan.",
+      description: "Apply only a fresh, previously displayed plan after explicit operator confirmation. The plan is bound to the node, one-shot, and revalidated; running and ordinary stopped containers, retained rollback artifacts, volumes and databases are protected; only expressly approved, verified failed-build remnants can be removed. Never call without human agreement to the specific plan.",
       inputSchema: z.strictObject({ nodeId: uuid, planId: uuid, confirmation: z.literal("DELETE_UNUSED_ARTIFACTS") }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     },
