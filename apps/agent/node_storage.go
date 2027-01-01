@@ -30,6 +30,8 @@ type storageImage struct {
 	Size string `json:"size"`
 	PlatformRevision string `json:"platformRevision,omitempty"`
 	PlatformCreatedAt string `json:"platformCreatedAt,omitempty"`
+	PlatformProof string `json:"platformProof,omitempty"`
+	PlatformLegacyCandidate bool `json:"platformLegacyCandidate,omitempty"`
 }
 type storageContainer struct {
 	ID string `json:"id"`
@@ -42,6 +44,11 @@ type storageContainer struct {
 	Managed bool `json:"managed"`
 	PlatformRole string `json:"platformRole,omitempty"`
 	BuildResidue *storageBuildResidue `json:"buildResidue,omitempty"`
+	StateStatus string `json:"stateStatus,omitempty"`
+	ExitCode *int `json:"exitCode,omitempty"`
+	MountCount *int `json:"mountCount,omitempty"`
+	CreatedAt string `json:"createdAt,omitempty"`
+	FinishedAt string `json:"finishedAt,omitempty"`
 }
 type storageSummary struct {
 	Type string `json:"Type"`
@@ -78,6 +85,7 @@ type nodeStorageCommand struct {
 	Action string `json:"action"`
 	Candidates []storageCandidate `json:"candidates,omitempty"`
 	PruneBuildCache bool `json:"pruneBuildCache,omitempty"`
+	VerifyLegacyPlatformImages bool `json:"verifyLegacyPlatformImages,omitempty"`
 	CacheFingerprint string `json:"cacheFingerprint,omitempty"`
 	PlatformPolicy *storagePlatformPolicy `json:"platformPolicy,omitempty"`
 	PlatformCandidates []storageCandidate `json:"platformCandidates,omitempty"`
@@ -313,6 +321,20 @@ func applyNodeStorage(ctx context.Context,cfg config,cmd nodeStorageCommand,run 
 	if len(cmd.Candidates)+len(cmd.PlatformCandidates)+len(cmd.BuildCandidates)>64{return nil,errors.New("too many cleanup candidates")}
 	if err=safeStorageCandidates(cmd.Candidates,images,containers,protected);err!=nil{return nil,err}
 	if len(cmd.PlatformCandidates)>0{
+		if cmd.VerifyLegacyPlatformImages{
+			exact:=map[string]string{}
+			for _,c:=range cmd.PlatformCandidates{exact[c.Tag]=c.ImageID}
+			// Previously confirmed rollback tags may themselves predate OCI
+			// labels. Verify their exact registry identities as well.
+			if cmd.PlatformPolicy!=nil{
+				for _,rev:=range cmd.PlatformPolicy.RetainedRevisions{
+					for _,im:=range images{if m:=platformStorageTag.FindStringSubmatch(im.Tag);m!=nil&&m[2]==rev{exact[im.Tag]=im.ImageID}}
+				}
+			}
+			probe,cancel:=context.WithTimeout(ctx,25*time.Second)
+			verifyLegacyPlatformMetadata(probe,run,images,exact)
+			cancel()
+		}
 		allowed,e:=platformStorageCandidates(images,containers,cmd.PlatformPolicy);if e!=nil{return nil,e}
 		seen:=map[string]bool{}
 		for _,c:=range cmd.PlatformCandidates{
@@ -368,12 +390,25 @@ func runNodeStorage(cfg config,w *writer,cmd nodeStorageCommand) {
 		if e!=nil||len(payload)>maxStorageOutput{event=map[string]any{"type":"nodeStorage","requestId":cmd.RequestID,"ok":false,"error":"storage result exceeded response limit"}}
 		_ = w.send(event)
 	}
+	if cmd.Action=="hostInventory"{
+		if !hostInventoryMu.TryLock(){send(nil,errors.New("host inventory is already running"));return}
+		defer hostInventoryMu.Unlock()
+		ctx,cancel:=context.WithTimeout(context.Background(),55*time.Second);defer cancel()
+		inventory,err:=collectHostInventory(ctx,cfg,storageDocker);send(inventory,err);return
+	}
 	if cmd.Action!="inspect"&&cmd.Action!="apply"{send(nil,errors.New("unsupported storage action"));return}
 	if !runtimeMu.TryLock(){send(nil,errors.New("node runtime is busy; retry when idle"));return}
 	defer runtimeMu.Unlock()
 	ctx,cancel:=context.WithTimeout(context.Background(),75*time.Second);defer cancel()
 	if cmd.Action=="inspect" {
-		s,err:=storageSnapshot(ctx,cfg,storageDocker);send(s,err);return
+		s,err:=storageSnapshot(ctx,cfg,storageDocker)
+		if err==nil&&cmd.VerifyLegacyPlatformImages&&s.CleanupInventoryComplete&&s.ExtendedCleanupSupported{
+			probe,cancel:=context.WithTimeout(ctx,25*time.Second)
+			verifyLegacyPlatformMetadata(probe,storageDocker,s.Images,nil)
+			cancel()
+			s.boundDetails()
+		}
+		send(s,err);return
 	}
 	s,err:=applyNodeStorage(ctx,cfg,cmd,storageDocker);send(s,err)
 }

@@ -4,7 +4,7 @@ import type { Snapshot } from "./node-storage";
 const sha = /^[0-9a-f]{40}$/;
 export const platformTagPattern = /^ghcr\.io\/annetbg-wq\/rundea-(api|web):([0-9a-f]{40})$/;
 export type PlatformPolicy = { retainedRevisions: string[]; availableRevision?: string };
-export type PlatformCandidate = { tag: string; imageId: string; serviceName: string; size: string };
+export type PlatformCandidate = { tag: string; imageId: string; serviceName: string; size: string; proof?: "oci-label" | "registry-config-digest" };
 export type BuildEvidence = { id: string; imageId: string; createdAt: string; finishedAt: string; exitCode: number };
 export type BuildCandidate = BuildEvidence & { deploymentId: string; name: string; writableSize: string };
 type DB = Pool | PoolClient;
@@ -57,7 +57,7 @@ export function selectPlatformCandidates(snapshot: Snapshot, policy: PlatformPol
     const at = Date.parse(im.platformCreatedAt ?? "");
     if (!match || !match[2] || protectedRevs.has(match[2]) || refs.has(im.imageId) ||
         im.platformRevision !== match[2] || !Number.isFinite(at) || at >= cutoff) continue;
-    candidates.push({ tag: im.tag, imageId: im.imageId, serviceName: `Rundea platform ${match[1]}`, size: im.size });
+    candidates.push({ tag: im.tag, imageId: im.imageId, serviceName: `Rundea platform ${match[1]}`, size: im.size, ...(im.platformProof?{proof:im.platformProof}:{}) });
   }
   return { candidates };
 }

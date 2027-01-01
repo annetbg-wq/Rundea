@@ -82,3 +82,27 @@ func TestExtendedStorageUnavailablePreservesOriginalInventory(t *testing.T) {
 		t.Fatalf("base inventory not preserved: %v %v %v",got,extendedOK,err)
 	}
 }
+
+func TestLegacyPlatformProofMatchesExactRegistryConfigDigest(t *testing.T) {
+	rev:=strings.Repeat("a",40)
+	tag:="ghcr.io/annetbg-wq/rundea-api:"+rev
+	id:="sha256:"+strings.Repeat("b",64)
+	digest:="sha256:"+strings.Repeat("c",64)
+	manifest:=fmt.Sprintf(`{"Ref":%q,"Descriptor":{"digest":%q},"SchemaV2Manifest":{"schemaVersion":2,"config":{"digest":%q,"mediaType":"application/vnd.docker.container.image.v1+json"}}}`,tag,digest,id)
+	if !platformManifestMatches(manifest,tag,id)||!platformManifestMatches("["+manifest+"]",tag,id){t.Fatal("exact registry config digest was not verified")}
+	for _,bad:=range []string{strings.ReplaceAll(manifest,id,"sha256:"+strings.Repeat("d",64)),strings.ReplaceAll(manifest,tag,"other/repo:tag"),strings.ReplaceAll(manifest,"application/vnd.docker.container.image.v1+json","unknown"),"{}","[]"}{
+		if platformManifestMatches(bad,tag,id){t.Fatal("unverified manifest accepted")}
+	}
+	im:=storageImage{Tag:tag,ImageID:id,PlatformCreatedAt:"2026-12-01T00:00:00Z",PlatformLegacyCandidate:true}
+	images:=[]storageImage{im}
+	calls:=0
+	run:=func(_ context.Context,args ...string)(string,error){
+		calls++
+		if strings.Join(args," ")!="manifest inspect --verbose "+tag{t.Fatal("unexpected registry command")}
+		return manifest,nil
+	}
+	verifyLegacyPlatformMetadata(context.Background(),run,images,map[string]string{tag:"sha256:"+strings.Repeat("e",64)})
+	if calls!=0||images[0].PlatformRevision!=""{t.Fatal("stale identity was verified")}
+	verifyLegacyPlatformMetadata(context.Background(),run,images,map[string]string{tag:id})
+	if calls!=1||images[0].PlatformRevision!=rev||images[0].PlatformProof!="registry-config-digest"{t.Fatal("valid legacy proof missing")}
+}

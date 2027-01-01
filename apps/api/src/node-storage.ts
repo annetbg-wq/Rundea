@@ -20,11 +20,13 @@ const disk = z.strictObject({ diskTotalBytes: counter, diskAvailableBytes: count
 const summary = z.strictObject({
   Type: bounded(40), TotalCount: bounded(20), Active: bounded(20), Size: bounded(40), Reclaimable: bounded(80),
 });
-const image = z.strictObject({ tag: bounded(300), imageId, size: bounded(40), platformRevision: z.string().regex(/^[0-9a-f]{40}$/).optional(), platformCreatedAt: bounded(64).optional() });
+const image = z.strictObject({ tag: bounded(300), imageId, size: bounded(40), platformRevision: z.string().regex(/^[0-9a-f]{40}$/).optional(), platformCreatedAt: bounded(64).optional(), platformProof: z.enum(["oci-label","registry-config-digest"]).optional(), platformLegacyCandidate: z.boolean().optional() });
 const container = z.strictObject({
   id: z.string().regex(/^[0-9a-f]{64}$/), imageId, name: bounded(128), running: z.boolean(),
   memoryLimitBytes: counter, memoryUsageBytes: counter.optional(), writableSize: bounded(128), managed: z.boolean(),
   platformRole: z.enum(["api","web"]).optional(),
+  stateStatus: z.string().regex(/^[a-z]{1,24}$/).optional(), exitCode: z.number().int().min(0).max(255).optional(),
+  mountCount: z.number().int().min(0).max(1024).optional(), createdAt:bounded(64).optional(), finishedAt:bounded(64).optional(),
   buildResidue: z.strictObject({ createdAt: bounded(64), finishedAt: bounded(64), exitCode: z.number().int().min(1).max(255) }).optional(),
 });
 export const snapshotSchema = z.strictObject({
@@ -41,6 +43,34 @@ export const snapshotSchema = z.strictObject({
   extendedCleanupSupported: z.boolean().optional(),
   workdirKiB: z.strictObject({ deployments: counter.optional(), addons: counter.optional(), "runtime-router": counter.optional() }),
 });
+// Host inventory is optional, operator-only and independent of the cleanup
+// inventory. A partial filesystem scan must never authorize deletion.
+export const hostInventorySchema = z.strictObject({
+  at: bounded(64),
+  cpuCount: z.number().int().positive().max(65536),
+  memoryTotalBytes: counter,
+  memoryAvailableBytes: counter,
+  filesystems: z.array(z.strictObject({
+    mount: bounded(240), fsType: bounded(40),
+    totalBytes: counter, usedBytes: counter, availableBytes: counter, reservedBytes: counter,
+    scannedBytes: counter, unattributedBytes: counter, overlappingBytes: counter,
+    entries: z.number().int().nonnegative().max(750000), complete: z.boolean(),
+    buckets: z.array(z.strictObject({ category: bounded(80), allocatedBytes: counter })).max(40),
+  })).max(32),
+  skippedMounts: z.number().int().nonnegative().max(8192),
+  imageInventory: z.strictObject({
+    topLevelUnique: z.number().int().nonnegative().max(maxRows),
+    allUnique: z.number().int().nonnegative().max(maxRows),
+    hiddenUnique: z.number().int().nonnegative().max(maxRows),
+    images: z.array(z.strictObject({ tag: bounded(300), imageId, size: bounded(40), topLevel: z.boolean() })).max(maxRows),
+  }).optional(),
+  processes: z.array(z.strictObject({ pid: z.number().int().positive(), name: bounded(128), rssBytes: counter })).max(25),
+  services: z.array(z.strictObject({ name: bounded(128), active: bounded(128), sub: bounded(128) })).max(512),
+  listeners: z.array(z.strictObject({ protocol: z.enum(["tcp","udp"]), family: z.enum(["ipv4","ipv6"]), port: z.number().int().min(1).max(65535), scope: z.enum(["any","specific"]) })).max(512),
+  warnings: z.array(bounded(300)).max(64),
+});
+export type HostInventory = z.infer<typeof hostInventorySchema>;
+
 const applySchema = z.strictObject({
   removedTags: z.array(z.string().refine(tag => tagPattern.test(tag) || platformTagPattern.test(tag))).max(maxCandidates),
   removedContainers: z.array(z.string().regex(/^[0-9a-f]{64}$/)).max(maxCandidates).optional(),
@@ -54,7 +84,7 @@ type EligibleArtifact = { id: string; image_id: string; service_name: string };
 type Plan = {
   planId: string; nodeId: string; expiresAt: number; candidates: Candidate[];
   pruneBuildCache: boolean; cacheFingerprint: string;
-  platformPolicy: PlatformPolicy | null; platformCandidates: PlatformCandidate[]; buildCandidates: BuildCandidate[];
+  verifyLegacyPlatformImages: boolean; platformPolicy: PlatformPolicy | null; platformCandidates: PlatformCandidate[]; buildCandidates: BuildCandidate[];
 };
 type Socket = { send(payload: string): void };
 type Pending = { nodeId: string; socket: Socket; resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> };
@@ -145,7 +175,7 @@ export class NodeStorageService {
     });
   }
 
-  private async available(nodeId: string, db: Pool | PoolClient = this.pool, lock = false): Promise<void> {
+  private async available(nodeId: string, db: Pool | PoolClient = this.pool, lock = false, requiredCapability = capability): Promise<void> {
     const result = await db.query(
       "SELECT status,lifecycle_status,agent_capabilities FROM nodes WHERE id=$1" + (lock ? " FOR UPDATE" : ""), [nodeId],
     );
@@ -153,19 +183,63 @@ export class NodeStorageService {
     if (!node || node.status !== "ONLINE" || node.lifecycle_status !== "ACTIVE" || !this.sockets.has(nodeId)) {
       throw new Error("node must be ACTIVE, ONLINE and connected");
     }
-    if (!Array.isArray(node.agent_capabilities) || !node.agent_capabilities.includes(capability)) {
-      throw new Error("Agent does not support storage diagnostics; update the Agent first");
+    if (!Array.isArray(node.agent_capabilities) || !node.agent_capabilities.includes(requiredCapability)) {
+      throw new Error(requiredCapability === "nodeHostInventory" ? "Agent does not support host inventory; update the Agent first" : "Agent does not support storage diagnostics; update the Agent first");
     }
   }
 
-  async inspect(nodeId: string): Promise<Snapshot> {
-    await this.available(nodeId);
-    return snapshotSchema.parse(await this.request(nodeId, { action: "inspect" }));
+  async inspect(nodeId: string, verifyLegacyPlatformImages=false): Promise<Snapshot> {
+    await this.available(nodeId,this.pool,false,verifyLegacyPlatformImages?"legacyPlatformImageProof":capability);
+    return snapshotSchema.parse(await this.request(nodeId, { action: "inspect", ...(verifyLegacyPlatformImages?{verifyLegacyPlatformImages:true}:{}) }));
   }
 
-  async plan(nodeId: string, pruneBuildCache: boolean, includePlatformImages = false, includeFailedBuildContainers = false) {
+  async hostInventory(nodeId: string): Promise<HostInventory> {
+    await this.available(nodeId, this.pool, false, "nodeHostInventory");
+    return hostInventorySchema.parse(await this.request(nodeId, { action: "hostInventory" }));
+  }
+
+  // Only known canonical deployment metadata, never payloads, Git source,
+  // log contents or encrypted data; a bounded explicit projection per node.
+  async resourceOwnership(nodeId: string, imageIDs: string[]) {
+    const ids = [...new Set(imageIDs.filter(id => imageId.safeParse(id).success))].slice(0,maxRows);
+    if (!ids.length) return { ownership: [], ownershipComplete: true };
+    const result = await this.pool.query(
+      `SELECT d.id AS "deploymentId",d.image_id AS "imageId",d.status,
+              left(s.name,120) AS "serviceName",left(p.name,120) AS "projectName"
+         FROM deployments d JOIN services s ON s.id=d.service_id JOIN projects p ON p.id=s.project_id
+        WHERE d.node_id=$1 AND d.image_id=ANY($2::text[])
+        ORDER BY d.created_at DESC,d.id DESC LIMIT 257`, [nodeId,ids]);
+    return { ownership: result.rows.slice(0,256), ownershipComplete: result.rows.length<=256 };
+  }
+
+  async withOwnership<T extends object>(nodeId: string, inventory: T, imageIDs: string[]): Promise<T & { ownership: unknown[]; ownershipComplete: boolean }> {
+    const owner = await this.resourceOwnership(nodeId,imageIDs);
+    // Preserve the primary audit even when ownership metadata would exceed
+    // the transport cap. Do not repeatedly request large historical records.
+    if (Buffer.byteLength(JSON.stringify({...inventory,...owner}),"utf8")>480*1024) return {...inventory,ownership:[],ownershipComplete:false};
+    return {...inventory,...owner};
+  }
+
+  async history(nodeId: string) {
+    const rows = await this.pool.query(
+      `SELECT plan_id AS "planId",status,created_at AS "createdAt",finished_at AS "finishedAt",
+              requested_tags AS "requestedTags",requested_containers AS "requestedContainers",
+              requested_cache AS "requestedCache",removed_tags AS "removedTags",
+              removed_containers AS "removedContainers",reclaimed_bytes AS "reclaimedBytes"
+         FROM node_storage_actions WHERE node_id=$1 ORDER BY created_at DESC,plan_id DESC LIMIT 25`, [nodeId]);
+    return { actions: rows.rows.map(row => ({
+      ...row,
+      reclaimedBytes: row.reclaimedBytes == null ? null : Number(row.reclaimedBytes),
+      // A stale RUNNING row indicates an interrupted coordinator, not a
+      // verified result. Never report success without an Agent response.
+      status: row.status === "RUNNING" && Date.now()-new Date(row.createdAt).getTime()>120_000 ? "UNKNOWN" : row.status,
+    })) };
+  }
+
+  async plan(nodeId: string, pruneBuildCache: boolean, includePlatformImages = false, includeFailedBuildContainers = false, verifyLegacyPlatformImages=false) {
+    if (verifyLegacyPlatformImages&&!includePlatformImages) throw new Error("Legacy platform verification requires platform image cleanup to be selected");
     if (this.busy.has(nodeId)) throw new Error("storage cleanup is running");
-    const snapshot = await this.inspect(nodeId);
+    const snapshot = await this.inspect(nodeId,verifyLegacyPlatformImages);
     if (snapshot.cleanupInventoryComplete === false) throw new Error("cleanup inventory incomplete; inspect the warnings and retry; nothing was deleted");
     if ((includePlatformImages || includeFailedBuildContainers) && snapshot.extendedCleanupSupported !== true) {
       throw new Error("extended storage cleanup requires Agent 0.1.28 or later and complete extended container evidence; inspect warnings");
@@ -173,7 +247,7 @@ export class NodeStorageService {
     const candidates = selectStorageCandidates(snapshot, await eligibleArtifacts(this.pool, nodeId));
     const platformPolicy = includePlatformImages ? await readPlatformPolicy(this.pool) : null;
     const platform = includePlatformImages ? selectPlatformCandidates(snapshot, platformPolicy) : { candidates: [], warning: undefined };
-    const platformCandidates = platform.candidates.slice(0, maxCandidates-candidates.length);
+    const platformCandidates = platform.candidates.filter(c=>verifyLegacyPlatformImages||c.proof!=="registry-config-digest").slice(0, maxCandidates-candidates.length);
     const evidence = includeFailedBuildContainers ? buildContainerEvidence(snapshot) : [];
     const matches = await matchFailedBuildContainers(this.pool, nodeId, evidence);
     const buildCandidates: BuildCandidate[] = [];
@@ -186,7 +260,7 @@ export class NodeStorageService {
     }
     const cacheFingerprint = buildCacheFingerprint(snapshot);
     if (pruneBuildCache && !cacheFingerprint) throw new Error("build cache inventory unavailable; refuse cleanup");
-    const plan: Plan = { nodeId, planId: randomUUID(), expiresAt: Date.now() + expiryMs, candidates, pruneBuildCache, cacheFingerprint, platformPolicy, platformCandidates, buildCandidates };
+    const plan: Plan = { nodeId, planId: randomUUID(), expiresAt: Date.now() + expiryMs, candidates, pruneBuildCache, cacheFingerprint, verifyLegacyPlatformImages, platformPolicy, platformCandidates, buildCandidates };
     for (const [key, p] of this.plans) {
       if (p.expiresAt <= Date.now() || p.nodeId === nodeId) this.plans.delete(key);
     }
@@ -195,7 +269,7 @@ export class NodeStorageService {
     return {
       planId: plan.planId, nodeId, expiresAt: new Date(plan.expiresAt).toISOString(),
       keepLatest: runtimeArtifactRetentionLimit, candidates, pruneBuildCache,
-      platformCandidates, buildCandidates, platformRetainedRevisions: platformPolicy?.retainedRevisions ?? [],
+      platformCandidates, buildCandidates, verifyLegacyPlatformImages, platformRetainedRevisions: platformPolicy?.retainedRevisions ?? [],
       ...(platform.warning ? { platformWarning: platform.warning } : {}),
       buildCache: snapshot.summary.find(row => row.Type === "Build Cache"),
       disk: snapshot.disk, protectedContainers: snapshot.containers.length-buildCandidates.length,
@@ -203,6 +277,7 @@ export class NodeStorageService {
         "Only exact old Rundea tags with no running or stopped container reference.",
         "No volumes, databases, ordinary runtime containers, external images, or host files are deleted.",
         ...(includePlatformImages ? ["Only verified older platform image tags; current and two successful predecessors are protected, as are referenced and newer tags."] : []),
+        ...(verifyLegacyPlatformImages ? ["Unlabeled legacy tags are eligible only when the canonical registry manifest config digest matches the exact local image ID; unavailable or mismatched proof stays protected. Revalidated before removal."] : []),
         ...(includeFailedBuildContainers ? ["Only individually correlated failed-build containers with an unchanged mount-free exited fingerprint; unknown and ambiguous containers are protected."] : []),
         "Image sizes include shared layers; actual reclaimed bytes are measured after execution.",
         ...(pruneBuildCache ? ["Unused dangling Docker build cache on this node may be removed; rebuilds may take longer."] : []),
@@ -217,6 +292,7 @@ export class NodeStorageService {
     if (this.busy.has(nodeId)) throw new Error("storage cleanup is already running");
     this.busy.add(nodeId);
     let reserved = false;
+    let journalStarted = false;
     let inTransaction = false;
     let sharedLock = false;
     const client = await this.pool.connect().catch(error => { this.busy.delete(nodeId); throw error; });
@@ -248,9 +324,15 @@ export class NodeStorageService {
         throw new Error("failed-build provenance changed; generate a new plan");
       }
       await client.query("UPDATE nodes SET lifecycle_status='MAINTENANCE' WHERE id=$1 AND lifecycle_status='ACTIVE'", [nodeId]);
+      // Durable record is committed before dispatching any destructive work.
+      await client.query(
+        `INSERT INTO node_storage_actions(plan_id,node_id,status,requested_tags,requested_containers,requested_cache)
+         VALUES($1,$2,'RUNNING',$3,$4,$5)`,
+        [planId,nodeId,plan.candidates.length+plan.platformCandidates.length,plan.buildCandidates.length,plan.pruneBuildCache]);
       await client.query("COMMIT");
       inTransaction=false;
       reserved=true;
+      journalStarted=true;
       // One-shot plan. Never replay after a timeout or partial success.
       this.plans.delete(planId);
       const result = applySchema.parse(await this.request(nodeId, {
@@ -258,9 +340,24 @@ export class NodeStorageService {
         ...(plan.platformCandidates.length ? { platformPolicy:plan.platformPolicy, platformCandidates:plan.platformCandidates.map(({tag,imageId})=>({tag,imageId})) } : {}),
         ...(plan.buildCandidates.length ? { buildCandidates:plan.buildCandidates.map(({id,imageId,deploymentId,createdAt,finishedAt,exitCode})=>({id,imageId,deploymentId,createdAt,finishedAt,exitCode})) } : {}),
         pruneBuildCache: plan.pruneBuildCache, cacheFingerprint: plan.cacheFingerprint,
+        ...(plan.verifyLegacyPlatformImages?{verifyLegacyPlatformImages:true}:{}),
       }));
-      return { planId, nodeId, ...result, reclaimedBytes: result.diskAfter
-        ? Math.max(0, result.diskAfter.diskAvailableBytes - result.diskBefore.diskAvailableBytes) : null };
+      const reclaimedBytes = result.diskAfter
+        ? Math.max(0, result.diskAfter.diskAvailableBytes - result.diskBefore.diskAvailableBytes) : null;
+      await client.query(
+        `UPDATE node_storage_actions SET status=$2,finished_at=now(),removed_tags=$3,removed_containers=$4,reclaimed_bytes=$5
+          WHERE plan_id=$1 AND status='RUNNING'`,
+        [planId,result.failed.length ? "PARTIAL" : "SUCCEEDED",result.removedTags.length,result.removedContainers?.length ?? 0,reclaimedBytes]);
+      journalStarted=false;
+      return { planId, nodeId, ...result, reclaimedBytes };
+    } catch (error) {
+      // A disconnected/timed-out Agent can have removed artifacts. Persist
+      // UNKNOWN, never retry this plan or assert that nothing changed.
+      if (journalStarted) {
+        try { await client.query("UPDATE node_storage_actions SET status='UNKNOWN',finished_at=now() WHERE plan_id=$1 AND status='RUNNING'", [planId]); }
+        catch { /* stale RUNNING is reported as UNKNOWN by history */ }
+      }
+      throw error;
     } finally {
       let destroyConnection=false;
       try {
@@ -280,18 +377,26 @@ export class NodeStorageService {
 
 export function registerNodeStorageRoutes(app: FastifyInstance, storage: NodeStorageService, requireControl: PreHandler) {
   const params = z.strictObject({ nodeId: uuid });
-  const planInput = z.strictObject({ pruneBuildCache: z.boolean().default(false), includePlatformImages: z.boolean().default(false), includeFailedBuildContainers: z.boolean().default(false) });
+  const planInput = z.strictObject({ pruneBuildCache: z.boolean().default(false), includePlatformImages: z.boolean().default(false), includeFailedBuildContainers: z.boolean().default(false), verifyLegacyPlatformImages:z.boolean().default(false) });
   const applyInput = z.strictObject({ planId: uuid, confirmation: z.literal("DELETE_UNUSED_ARTIFACTS") });
   const options = { preHandler: requireControl };
   app.get("/v0/nodes/:nodeId/storage", options, async (request, reply) => {
-    try { return await storage.inspect(params.parse(request.params).nodeId); }
+    try { const nodeId=params.parse(request.params).nodeId; const inventory=await storage.inspect(nodeId); return await storage.withOwnership(nodeId,inventory,inventory.images.map(im=>im.imageId)); }
     catch (error) { return reply.code(409).send({ error: error instanceof Error ? error.message.slice(0, 500) : "storage inventory failed" }); }
+  });
+  app.get("/v0/nodes/:nodeId/host-inventory", options, async (request, reply) => {
+    try { const nodeId=params.parse(request.params).nodeId; const inventory=await storage.hostInventory(nodeId); return await storage.withOwnership(nodeId,inventory,inventory.imageInventory?.images.map(im=>im.imageId)??[]); }
+    catch (error) { return reply.code(409).send({ error: error instanceof Error ? error.message.slice(0,500) : "host inventory failed" }); }
+  });
+  app.get("/v0/nodes/:nodeId/storage/history", options, async (request, reply) => {
+    try { return await storage.history(params.parse(request.params).nodeId); }
+    catch (error) { return reply.code(409).send({ error: error instanceof Error ? error.message.slice(0,500) : "storage history unavailable" }); }
   });
   app.post("/v0/nodes/:nodeId/storage/plan", options, async (request, reply) => {
     try {
       const { nodeId } = params.parse(request.params);
       const input = planInput.parse(request.body);
-      return await storage.plan(nodeId, input.pruneBuildCache, input.includePlatformImages, input.includeFailedBuildContainers);
+      return await storage.plan(nodeId, input.pruneBuildCache, input.includePlatformImages, input.includeFailedBuildContainers,input.verifyLegacyPlatformImages);
     } catch (error) { return reply.code(409).send({ error: error instanceof Error ? error.message.slice(0, 500) : "storage plan failed" }); }
   });
   app.post("/v0/nodes/:nodeId/storage/apply", options, async (request, reply) => {

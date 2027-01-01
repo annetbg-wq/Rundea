@@ -165,14 +165,36 @@ export function registerStaticControlMcpTools(server: McpServer, dependencies: M
   );
 
   server.registerTool(
+    "rundea_node_host_inventory_read",
+    {
+      title: "Read complete node host resource inventory",
+      description: "Read-only bounded host audit: local persistent filesystem usage by category, mount reservations and unattributed bytes, all Docker image IDs including intermediate images, CPU/RAM, top RSS processes, systemd services and listener ports. No arbitrary paths, commands, file contents, secrets or deletion. Partial scans are explicitly identified; requires nodeHostInventory capability.",
+      inputSchema: z.strictObject({ nodeId: uuid }),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ nodeId }) => request(dependencies, "GET", `/v0/nodes/${encodeURIComponent(nodeId)}/host-inventory`),
+  );
+
+  server.registerTool(
+    "rundea_node_storage_history_read",
+    {
+      title: "Read durable node cleanup history",
+      description: "Recent 25 node-bound cleanup actions with requested/removed item counts, outcome and measured reclaimed bytes. UNKNOWN means an interrupted or unverifiable action, never success.",
+      inputSchema: z.strictObject({ nodeId: uuid }),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ nodeId }) => request(dependencies, "GET", `/v0/nodes/${encodeURIComponent(nodeId)}/storage/history`),
+  );
+
+  server.registerTool(
     "rundea_node_storage_cleanup_plan",
     {
       title: "Prepare a safe node storage cleanup plan",
-      description: "Preview old unreferenced Rundea deployment images. Explicitly opt into old platform images, confirmed failed-build container residues, or unused dangling build cache. Nothing is deleted. Show the plan and ask the human operator before applying it.",
-      inputSchema: z.strictObject({ nodeId: uuid, pruneBuildCache: z.boolean().default(false), includePlatformImages: z.boolean().default(false), includeFailedBuildContainers: z.boolean().default(false) }),
+      description: "Preview old unreferenced Rundea deployment images. Explicitly opt into old platform images, confirmed failed-build container residues, or unused dangling build cache. Explicit legacy verification checks exact canonical registry config digests for unlabeled platform images; unavailable proof stays protected. Nothing is deleted. Show the plan and ask the human operator before applying it.",
+      inputSchema: z.strictObject({ nodeId: uuid, pruneBuildCache: z.boolean().default(false), includePlatformImages: z.boolean().default(false), includeFailedBuildContainers: z.boolean().default(false), verifyLegacyPlatformImages:z.boolean().default(false) }),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ nodeId, pruneBuildCache, includePlatformImages, includeFailedBuildContainers }) => request(dependencies, "POST", `/v0/nodes/${encodeURIComponent(nodeId)}/storage/plan`, { pruneBuildCache, includePlatformImages, includeFailedBuildContainers }),
+    async ({ nodeId, pruneBuildCache, includePlatformImages, includeFailedBuildContainers, verifyLegacyPlatformImages }) => request(dependencies, "POST", `/v0/nodes/${encodeURIComponent(nodeId)}/storage/plan`, { pruneBuildCache, includePlatformImages, includeFailedBuildContainers, verifyLegacyPlatformImages }),
   );
 
   server.registerTool(

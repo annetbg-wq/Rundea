@@ -39,4 +39,5 @@ export const migrationFiles = [
   "038_domain_verification_retry.sql",
   "039_runtime_lifecycle.sql",
   "040_platform_update.sql",
+  "041_node_storage_actions.sql",
 ] as const;
