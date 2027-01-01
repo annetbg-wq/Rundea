@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from platform_updater import API, REPO, REQUIRED, Worker, UpdateError, discover, published_candidate, replace_tag
+from platform_updater import API, REPO, REQUIRED, Worker, UpdateError, discover, published_candidate, replace_tag, platform_history_chain
 
 OLD, NEW, OTHER = "a" * 40, "b" * 40, "c" * 40
 
@@ -41,6 +41,12 @@ class ReleaseTests(unittest.TestCase):
         self.assertIsNone(discover(OLD, fetch))
         self.assertEqual(fetch.call_count, 1)
 
+    def test_history_chain_fails_closed_on_ambiguity_or_cycle(self):
+        self.assertEqual(platform_history_chain(NEW, [f"{OLD}|{NEW}", f"{OTHER}|{OLD}"]), [NEW, OLD, OTHER])
+        self.assertEqual(platform_history_chain(NEW, [f"{OLD}|{NEW}", f"{OTHER}|{NEW}"]), [])
+        self.assertEqual(platform_history_chain(NEW, [f"{OLD}|{NEW}", f"{NEW}|{OLD}"]), [])
+        self.assertEqual(platform_history_chain(NEW, ["invalid"]), [])
+
     def test_atomic_env_tag_preserves_other_settings_and_rejects_stale_lease(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "staging.env"
@@ -69,6 +75,7 @@ class WorkerTests(unittest.TestCase):
         worker.verify_running = Mock()
         worker.host_update = Mock()
         worker.retain_successful_checkpoints = Mock()
+        worker.retain_successful_platform_images = Mock(return_value=0)
         return worker
 
     def job(self):
@@ -87,6 +94,7 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual([x[0] for x in order.mock_calls[:5]], ["pull", "snapshot", "phase", "start_pair", "phase"])
             self.assertEqual(worker.current, NEW)
             worker.phase.assert_called_with(self.job()["id"], "DONE", "SUCCEEDED")
+            worker.retain_successful_platform_images.assert_called_once_with()
 
     @patch("platform_updater.shutil.disk_usage")
     def test_failure_after_switch_restores_old_image_and_keeps_db_checkpoint(self, disk):
@@ -96,6 +104,7 @@ class WorkerTests(unittest.TestCase):
             worker.verify_running.side_effect = [UpdateError("health failed"), None]
             worker.update(self.job())
             self.assertEqual(worker.current, OLD)
+            worker.retain_successful_platform_images.assert_not_called()
             self.assertIn(OLD, worker.env_path.read_text())
             self.assertEqual([c.args for c in worker.start_pair.call_args_list], [(NEW,), (OLD,)])
             self.assertEqual(worker.phase.call_args.args[2], "ROLLED_BACK")
@@ -126,6 +135,77 @@ class WorkerTests(unittest.TestCase):
             worker.verify_running.side_effect = UpdateError("health failed")
             worker.recover({**self.job(), "phase": "SWITCHING"})
             self.assertEqual(worker.phase.call_args.args[2], "RECOVERY_REQUIRED")
+
+
+
+    def test_platform_retention_protects_current_predecessors_unknown_and_references(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            worker = self.make_worker(tmp)
+            # Use the real retention method, not a mocked worker dependency.
+            worker.current = NEW
+            worker.host_status = Mock(return_value={"current_sha": NEW, "available_sha": OTHER})
+            worker.active_job = Mock(return_value=None)
+            first, second, old, referenced, unlabeled = ("d"*40, "e"*40, "f"*40, "1"*40, "2"*40)
+            worker.sql = Mock(return_value="\n".join([
+                f"{first}|{NEW}", f"{second}|{first}", f"{old}|{second}",
+                f"{referenced}|{old}", f"{unlabeled}|{referenced}", f"{OTHER}|{unlabeled}"]))
+            registry = "ghcr.io/annetbg-wq"
+            tags = {}
+            for index, revision in enumerate([NEW, first, second, old, referenced, unlabeled, OTHER]):
+                for role_index, role in enumerate(("api", "web")):
+                    tag = f"{registry}/rundea-{role}:{revision}"
+                    tags[tag] = (f"sha256:{index*2+role_index+1:064x}", revision if revision != unlabeled else "")
+            unknown_tag = f"{registry}/rundea-api:{'9'*40}"
+            tags[unknown_tag] = ("sha256:"+"9"*64, "9"*40)
+            tags["node:22-alpine"] = ("sha256:"+"8"*64, "")
+            active_ids = {"api":"a"*64, "web":"b"*64}
+            refs = {active_ids[role]: tags[f"{registry}/rundea-{role}:{NEW}"][0] for role in active_ids}
+            refs["c"*64] = tags[f"{registry}/rundea-api:{referenced}"][0]
+            refs["d"*64] = tags[f"{registry}/rundea-web:{referenced}"][0]
+            removed = []
+            def docker(args, **kwargs):
+                if args[:3] == ["docker", "image", "inspect"]:
+                    actual, revision = tags[args[-1]]
+                    return f"{actual}|{revision}".encode()
+                if args[:3] == ["docker", "image", "ls"]:
+                    return "\n".join(f"{tag}|{data[0]}" for tag,data in tags.items()).encode()
+                if args[:3] == ["docker", "ps", "-aq"]:
+                    return "\n".join(refs).encode()
+                if args[:3] == ["docker", "inspect", "--type"]:
+                    if "Health" in args[5]:
+                        return f"{refs[args[-1]]}|healthy".encode()
+                    return "\n".join(refs[value] for value in args[6:]).encode()
+                if args[:3] == ["docker", "image", "rm"]:
+                    self.assertEqual(len(args), 4)
+                    removed.append(args[-1])
+                    return b""
+                if args == worker.compose + ["ps", "-q", args[-1]]:
+                    return active_ids[args[-1]].encode()
+                raise AssertionError(args)
+            worker.run = Mock(side_effect=docker)
+            self.assertEqual(Worker.retain_successful_platform_images(worker), 2)
+            self.assertEqual(set(removed), {f"{registry}/rundea-api:{old}", f"{registry}/rundea-web:{old}"})
+            # A missing/invalid protected image stops cleanup before any removal.
+            tag = f"{registry}/rundea-web:{second}"
+            tags[tag] = (tags[tag][0], "")
+            removed.clear()
+            self.assertEqual(Worker.retain_successful_platform_images(worker), 0)
+            self.assertEqual(removed, [])
+            # A queued or running platform update also prevents retention.
+            worker.active_job.return_value = {"status":"QUEUED"}
+            self.assertEqual(Worker.retain_successful_platform_images(worker), 0)
+            self.assertEqual(removed, [])
+
+    @patch("platform_updater.shutil.disk_usage")
+    def test_retention_failure_does_not_roll_back_successful_update(self, disk):
+        disk.return_value.free = 10 * 1024**3
+        with tempfile.TemporaryDirectory() as tmp:
+            worker = self.make_worker(tmp)
+            worker.retain_successful_platform_images.side_effect = UpdateError("inventory unavailable")
+            worker.update(self.job())
+            self.assertEqual(worker.current, NEW)
+            worker.phase.assert_called_with(self.job()["id"], "DONE", "SUCCEEDED")
+            worker.retain_successful_platform_images.assert_called_once_with()
 
 
 if __name__ == "__main__":

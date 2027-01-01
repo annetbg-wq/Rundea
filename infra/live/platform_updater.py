@@ -112,6 +112,28 @@ def replace_tag(path, expected, target):
             os.unlink(filename)
 
 
+
+def platform_history_chain(current, rows):
+    """Follow only the unambiguous chain of successful local switches."""
+    if not valid_sha(current):
+        return []
+    previous_by_target = {}
+    for row in rows:
+        previous, separator, target = row.partition("|")
+        if separator != "|" or not valid_sha(previous) or not valid_sha(target) or previous == target:
+            return []
+        if target in previous_by_target and previous_by_target[target] != previous:
+            return []
+        previous_by_target[target] = previous
+    chain = [current]
+    while chain[-1] in previous_by_target:
+        previous = previous_by_target[chain[-1]]
+        if previous in chain:
+            return []
+        chain.append(previous)
+    return chain
+
+
 class Worker:
     def __init__(self, env_path, compose_path, state_dir):
         self.env_path = Path(env_path)
@@ -267,6 +289,106 @@ class Worker:
             except (ValueError, OSError):
                 pass
 
+
+    def retain_successful_platform_images(self):
+        # Run under the host worker's flock, only after a verified successful
+        # switch. Never prune by age alone, delete external images or force rm.
+        host = self.host_status()
+        if host.get("current_sha") != self.current or self.active_job():
+            return 0
+        available = host.get("available_sha")
+        if available is not None and not valid_sha(available):
+            return 0
+        chain = platform_history_chain(self.current, self.sql("""
+          SELECT previous_sha || '|' || target_sha FROM platform_update_jobs
+          WHERE status='SUCCEEDED' ORDER BY created_at DESC,id DESC LIMIT 128;
+        """).splitlines())
+        if len(chain) < 4:
+            return 0
+        protected = set(chain[:3])
+        if available:
+            protected.add(available)
+        image_id = re.compile(r"sha256:[0-9a-f]{64}\Z")
+        tag_pattern = re.compile(re.escape(REGISTRY) + r"/rundea-(api|web):([0-9a-f]{40})\Z")
+        metadata_format = '{{.Id}}|{{index .Config.Labels "org.opencontainers.image.revision"}}'
+
+        def identity(tag, revision):
+            try:
+                value = self.run(["docker", "image", "inspect", "--format", metadata_format,
+                                  tag]).decode().strip()
+            except UpdateError:
+                return None
+            actual, separator, label = value.partition("|")
+            return actual if separator and image_id.fullmatch(actual) and label == revision else None
+
+        def references():
+            ids = self.run(["docker", "ps", "-aq", "--no-trunc"]).decode().split()
+            if len(ids) > 1024 or any(not re.fullmatch(r"[0-9a-f]{64}", value) for value in ids):
+                raise UpdateError("Incomplete container reference inventory")
+            if not ids:
+                return set()
+            refs = self.run(["docker", "inspect", "--type", "container", "--format",
+                             "{{.Image}}", *ids]).decode().splitlines()
+            if len(refs) != len(ids) or any(not image_id.fullmatch(value) for value in refs):
+                raise UpdateError("Incomplete container reference inventory")
+            return set(refs)
+
+        # Both images of all three rollback revisions must still exist and
+        # carry the exact revision label. Confirm the healthy running pair
+        # actually uses the current image IDs, not merely the expected tags.
+        protected_ids = set()
+        for revision in chain[:3]:
+            for service in ("api", "web"):
+                tag = f"{REGISTRY}/rundea-{service}:{revision}"
+                actual = identity(tag, revision)
+                if not actual:
+                    return 0
+                protected_ids.add(actual)
+                if revision == self.current:
+                    ids = self.run(self.compose + ["ps", "-q", service]).decode().split()
+                    if len(ids) != 1 or not re.fullmatch(r"[0-9a-f]{12,64}", ids[0]):
+                        return 0
+                    running = self.run(["docker", "inspect", "--type", "container", "--format",
+                                        "{{.Image}}|{{.State.Health.Status}}", ids[0]]).decode().strip()
+                    if running != f"{actual}|healthy":
+                        return 0
+
+        # Listing is bounded and exact; don't inspect/remove untagged layers,
+        # failed/pending/unknown releases, base images or application artifacts.
+        old = set(chain[3:]) - protected
+        listing = self.run(["docker", "image", "ls", "--no-trunc", "--format",
+                            "{{.Repository}}:{{.Tag}}|{{.ID}}"]).decode().splitlines()
+        if len(listing) > 1024:
+            return 0
+        candidates = []
+        seen = set()
+        for row in listing:
+            tag, sep, actual = row.partition("|")
+            match = tag_pattern.fullmatch(tag)
+            if not match or match[2] not in old:
+                continue
+            if not sep or not image_id.fullmatch(actual) or tag in seen:
+                return 0
+            seen.add(tag)
+            if actual not in protected_ids and identity(tag, match[2]) == actual:
+                candidates.append((tag, actual, match[2]))
+
+        removed = 0
+        for tag, actual, revision in candidates[:64]:
+            # Recheck all running and stopped containers before each removal;
+            # do not remove by image ID, force, or prune volumes/build cache.
+            if actual in references() or identity(tag, revision) != actual:
+                continue
+            try:
+                self.run(["docker", "image", "rm", tag])
+                removed += 1
+            except UpdateError:
+                # Docker may reject a concurrent reference. Do not retry
+                # with --force and do not roll back a healthy platform.
+                continue
+        return removed
+
+
     def update(self, job):
         job_id = str(uuid.UUID(job["id"]))
         previous, target = job["previous_sha"], job["target_sha"]
@@ -306,6 +428,12 @@ class Worker:
                 self.retain_successful_checkpoints()
             except Exception:
                 pass
+            try:
+                removed = self.retain_successful_platform_images()
+                if removed:
+                    print(f"Platform retention removed {removed} verified historical image tags", file=sys.stderr)
+            except Exception:
+                print("Platform image retention deferred; no forced removal was attempted", file=sys.stderr)
 
     def tick(self, retry_recovery=False):
         self.host_update(self.current)
