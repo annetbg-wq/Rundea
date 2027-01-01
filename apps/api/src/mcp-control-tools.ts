@@ -153,6 +153,40 @@ export function registerStaticControlMcpTools(server: McpServer, dependencies: M
     async () => request(dependencies, "GET", "/v0/nodes"),
   );
 
+  server.registerTool("rundea_fleet_read",{
+    title:"Read fleet health and maintenance",
+    description:"Read up to 100 connected servers, freshness, disk/RAM, CPU count and one-minute load, pressure/growth alerts and policy state. Follow nextCursor for the rest. Optional workspace filter. No deep scan or mutation.",
+    inputSchema:z.strictObject({cursor:uuid.optional(),workspaceId:uuid.optional()}),
+    annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  },async({cursor,workspaceId})=>{
+    const q=new URLSearchParams();if(cursor)q.set("cursor",cursor);if(workspaceId)q.set("workspaceId",workspaceId);
+    return request(dependencies,"GET","/v0/infrastructure/fleet"+(q.size?"?"+q.toString():""));
+  });
+  server.registerTool("rundea_node_storage_policy_read",{
+    title:"Read scheduled storage maintenance policy",
+    description:"Read the policy, last measured result and whether maintenance is running for a node.",
+    inputSchema:z.strictObject({nodeId:uuid}),
+    annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  },async({nodeId})=>request(dependencies,"GET",`/v0/nodes/${encodeURIComponent(nodeId)}/storage/policy`));
+  server.registerTool("rundea_node_storage_policy_set",{
+    title:"Configure scheduled storage maintenance",
+    description:"DISABLED stops new scheduled runs; PREVIEW never deletes; AUTOMATIC generates and applies narrowly verified plans on interval or low disk, preserves active/stopped references and rollback revisions, excludes volumes and unknown files. AUTOMATIC requires explicit operator authorization for ongoing deletion. A partial or uncertain apply disables future maintenance. No active policy by default.",
+    inputSchema:z.strictObject({nodeId:uuid,mode:z.enum(["DISABLED","PREVIEW","AUTOMATIC"]),intervalHours:z.number().int().min(1).max(168).default(24),
+      minFreePercent:z.number().int().min(5).max(50).default(20),pruneBuildCache:z.boolean().default(false),confirmation:z.literal("ENABLE_AUTOMATIC_STORAGE_MAINTENANCE").optional()}),
+    annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false},
+  },async({nodeId,...policy})=>request(dependencies,"POST",`/v0/nodes/${encodeURIComponent(nodeId)}/storage/policy`,policy));
+  server.registerTool("rundea_platform_update_read",{
+    title:"Read verified platform update status",
+    description:"Read the current platform commit, verified available release, independent worker freshness and latest update outcome.",
+    inputSchema:z.strictObject({}),
+    annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  },async()=>request(dependencies,"GET","/v0/platform/update"));
+  server.registerTool("rundea_platform_update_start",{
+    title:"Queue verified Rundea platform update",
+    description:"Queue only the fresh verified candidate from the platform update status. The independent host worker snapshots, switches and verifies platform containers or rolls back. May briefly interrupt the control plane. No arbitrary images or commands.",
+    inputSchema:z.strictObject({currentSha:z.string().regex(/^[0-9a-f]{40}$/),targetSha:z.string().regex(/^[0-9a-f]{40}$/),confirmation:z.literal("UPDATE_RUNDEA_PLATFORM")}),
+    annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false},
+  },async({currentSha,targetSha})=>request(dependencies,"POST","/v0/platform/update",{currentSha,targetSha}));
   server.registerTool(
     "rundea_node_storage_read",
     {

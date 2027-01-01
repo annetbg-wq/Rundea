@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -29,6 +30,25 @@ type nodeDiskMetricSample struct {
 	DiskTotalBytes     uint64 `json:"diskTotalBytes"`
 	DiskAvailableBytes uint64 `json:"diskAvailableBytes"`
 	At                 string `json:"at"`
+	Host *nodeHostResourceSample `json:"host,omitempty"`
+}
+type nodeHostResourceSample struct {
+	MemoryTotalBytes uint64 `json:"memoryTotalBytes"`
+	MemoryAvailableBytes uint64 `json:"memoryAvailableBytes"`
+	CPUCount int `json:"cpuCount"`
+	LoadOne *float64 `json:"loadOne,omitempty"`
+}
+func sampleHostResources() *nodeHostResourceSample {
+	total,err:=nodeTotalMemoryBytes()
+	if err!=nil || total==0 || total>maxSafeMetricCounter {return nil}
+	available,err:=storageMemoryAvailable()
+	if err!=nil || available>total {return nil}
+	sample:=&nodeHostResourceSample{MemoryTotalBytes:total,MemoryAvailableBytes:available,CPUCount:runtime.NumCPU()}
+	if raw,err:=os.ReadFile("/proc/loadavg");err==nil {
+		fields:=strings.Fields(string(raw))
+		if len(fields)>0 {if v,err:=strconv.ParseFloat(fields[0],64);err==nil && v>=0 && v<=1e6 && !math.IsNaN(v) {sample.LoadOne=&v}}
+	}
+	return sample
 }
 
 func durationEnv(key string, fallback time.Duration) time.Duration {
@@ -151,6 +171,7 @@ func sendNodeDiskMetric(ctx context.Context, cfg config) error {
 	if err != nil {
 		return err
 	}
+	sample.Host=sampleHostResources()
 	payload, err := json.Marshal(sample)
 	if err != nil {
 		return fmt.Errorf("encode node disk telemetry: %w", err)

@@ -31,6 +31,7 @@ var declaredAgentCapabilities = []string{
 	"nodeMaintenance",
 	"nodeStorage",
 	"nodeHostInventory",
+	"nodeFleetTelemetry",
 	"legacyPlatformImageProof",
 	"persistentVolumes",
 	"prebuiltImages",

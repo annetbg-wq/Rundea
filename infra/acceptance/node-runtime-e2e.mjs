@@ -500,6 +500,21 @@ try {
       host.imageInventory.hiddenUnique!==host.imageInventory.allUnique-host.imageInventory.topLevelUnique) {
     throw new Error("complete Docker image identities not reconciled in host audit");
   }
+  await poll("fleet disk and host telemetry",async()=>{
+    const fleet=await request("/v0/infrastructure/fleet",{headers});
+    const node=fleet.nodes.find(n=>n.id===nodeId);
+    return {done:!!(node?.disk.fresh&&node?.disk.totalBytes>0&&node?.memory.fresh&&node?.memory.totalBytes>0&&node?.cpu.count>0),last:node};
+  },90_000,1500);
+  const defaultPolicy=await request(`/v0/nodes/${nodeId}/storage/policy`,{headers});
+  if(defaultPolicy.mode!=="DISABLED")throw new Error("scheduled deletion must be disabled by default");
+  const deniedPolicy=await rawRequest(`/v0/nodes/${nodeId}/storage/policy`,{method:"POST",headers:jsonHeaders,body:JSON.stringify({mode:"AUTOMATIC"})});
+  if(deniedPolicy.response.ok)throw new Error("automatic policy without confirmation was accepted");
+  await request(`/v0/nodes/${nodeId}/storage/policy`,{method:"POST",headers:jsonHeaders,body:JSON.stringify({mode:"PREVIEW"})});
+  await poll("scheduled non-destructive storage preview",async()=>{
+    const policy=await request(`/v0/nodes/${nodeId}/storage/policy`,{headers});
+    return {done:policy.lastState==="PREVIEW"&&!policy.running,last:policy};
+  },180_000,1500);
+  await request(`/v0/nodes/${nodeId}/storage/policy`,{method:"POST",headers:jsonHeaders,body:JSON.stringify({mode:"DISABLED"})});
   const cleanupPlan = await request(`/v0/nodes/${nodeId}/storage/plan`, {
     method: "POST", headers: jsonHeaders, body: JSON.stringify({ pruneBuildCache: false }),
   });

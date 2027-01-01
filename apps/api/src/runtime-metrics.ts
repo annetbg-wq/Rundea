@@ -11,6 +11,7 @@ export type NodeDiskMetricInput = Readonly<{
   diskTotalBytes: number;
   diskAvailableBytes: number;
   at: string;
+  host?: {memoryTotalBytes:number;memoryAvailableBytes:number;cpuCount:number;loadOne?:number};
 }>;
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -44,7 +45,17 @@ export function validateNodeDiskMetric(input: NodeDiskMetricInput): NodeDiskMetr
   if (diskAvailableBytes > diskTotalBytes) throw new Error("diskAvailableBytes cannot exceed diskTotalBytes");
   const at = new Date(input.at);
   if (!Number.isFinite(at.getTime())) throw new Error("node disk metric timestamp is invalid");
-  return { diskTotalBytes, diskAvailableBytes, at: at.toISOString() };
+  let host:NodeDiskMetricInput["host"];
+  if(input.host!==undefined){
+    if(!input.host||typeof input.host!=="object")throw new Error("invalid host resource telemetry");
+    const memoryTotalBytes=safeCounter(input.host.memoryTotalBytes,"memoryTotalBytes");
+    const memoryAvailableBytes=safeCounter(input.host.memoryAvailableBytes,"memoryAvailableBytes");
+    const cpuCount=safeCounter(input.host.cpuCount,"cpuCount");
+    if(memoryTotalBytes===0||memoryAvailableBytes>memoryTotalBytes||cpuCount<1||cpuCount>65536)throw new Error("invalid host resource counters");
+    const loadOne=input.host.loadOne===undefined?undefined:finiteNumber(input.host.loadOne,"loadOne",1e6);
+    host={memoryTotalBytes,memoryAvailableBytes,cpuCount,...(loadOne===undefined?{}:{loadOne})};
+  }
+  return { diskTotalBytes, diskAvailableBytes, at: at.toISOString(), ...(host?{host}:{}) };
 }
 
 export function validateRuntimeMetricEvent(event: RuntimeMetricEvent): RuntimeMetricEvent {
@@ -106,11 +117,18 @@ async function maybeCleanup(pool: Pool): Promise<void> {
 
 export async function recordNodeDiskMetric(pool: Pool, nodeId: string, rawInput: NodeDiskMetricInput): Promise<void> {
   const input = validateNodeDiskMetric(rawInput);
+  if(Date.parse(input.at)>Date.now()+60_000)throw new Error("node telemetry timestamp too far in future");
   await pool.query(
-    `UPDATE nodes
-        SET disk_total_bytes=$2,disk_available_bytes=$3,disk_sampled_at=$4
+    `UPDATE nodes SET disk_total_bytes=$2,disk_available_bytes=$3,disk_sampled_at=$4,
+        disk_baseline_available_bytes=CASE WHEN disk_baseline_at IS NULL OR disk_baseline_at<($4::timestamptz-interval '6 hours') OR disk_total_bytes<>$2 THEN $3 ELSE disk_baseline_available_bytes END,
+        disk_baseline_at=CASE WHEN disk_baseline_at IS NULL OR disk_baseline_at<($4::timestamptz-interval '6 hours') OR disk_total_bytes<>$2 THEN $4 ELSE disk_baseline_at END,
+        host_memory_total_bytes=CASE WHEN $5::bigint IS NOT NULL THEN $5 ELSE host_memory_total_bytes END,
+        host_memory_available_bytes=CASE WHEN $5::bigint IS NOT NULL THEN $6 ELSE host_memory_available_bytes END,
+        host_cpu_count=CASE WHEN $5::bigint IS NOT NULL THEN $7 ELSE host_cpu_count END,
+        host_load_one=CASE WHEN $5::bigint IS NOT NULL THEN $8 ELSE host_load_one END,
+        host_resource_sampled_at=CASE WHEN $5::bigint IS NOT NULL THEN $4 ELSE host_resource_sampled_at END
       WHERE id=$1 AND (disk_sampled_at IS NULL OR disk_sampled_at < $4)`,
-    [nodeId, input.diskTotalBytes, input.diskAvailableBytes, input.at],
+    [nodeId,input.diskTotalBytes,input.diskAvailableBytes,input.at,input.host?.memoryTotalBytes??null,input.host?.memoryAvailableBytes??null,input.host?.cpuCount??null,input.host?.loadOne??null],
   );
 }
 
