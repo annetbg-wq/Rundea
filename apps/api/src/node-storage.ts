@@ -168,7 +168,7 @@ export class NodeStorageService {
     const snapshot = await this.inspect(nodeId);
     if (snapshot.cleanupInventoryComplete === false) throw new Error("cleanup inventory incomplete; inspect the warnings and retry; nothing was deleted");
     if ((includePlatformImages || includeFailedBuildContainers) && snapshot.extendedCleanupSupported !== true) {
-      throw new Error("extended storage cleanup requires Agent 0.1.28 or later");
+      throw new Error("extended storage cleanup requires Agent 0.1.28 or later and complete extended container evidence; inspect warnings");
     }
     const candidates = selectStorageCandidates(snapshot, await eligibleArtifacts(this.pool, nodeId));
     const platformPolicy = includePlatformImages ? await readPlatformPolicy(this.pool) : null;

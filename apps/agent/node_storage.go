@@ -137,32 +137,32 @@ func storageImages(ctx context.Context, run storageRunner) ([]storageImage,error
 	return result,nil
 }
 
-func storageContainers(ctx context.Context,run storageRunner, withStats bool) ([]storageContainer,error) {
-	out,err:=run(ctx,"ps","-a","--no-trunc","--size","--format","{{.ID}}|{{.Names}}|{{.Size}}");if err!=nil{return nil,err}
-	lines,err:=storageLines(out);if err!=nil{return nil,err}
+func storageContainers(ctx context.Context,run storageRunner, withStats bool) ([]storageContainer,bool,error) {
+	out,err:=run(ctx,"ps","-a","--no-trunc","--size","--format","{{.ID}}|{{.Names}}|{{.Size}}");if err!=nil{return nil,false,err}
+	lines,err:=storageLines(out);if err!=nil{return nil,false,err}
 	result:=make([]storageContainer,0,len(lines))
 	var ids []string
 	for _,line:=range lines {
 		f:=strings.Split(line,"|")
-		if len(f)!=3 || !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(f[0]) || len(f[1])>128 || len(f[2])>128 {return nil,errors.New("invalid Docker container inventory row")}
+		if len(f)!=3 || !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(f[0]) || len(f[1])>128 || len(f[2])>128 {return nil,false,errors.New("invalid Docker container inventory row")}
 		ids=append(ids,f[0])
 		result=append(result,storageContainer{ID:f[0],Name:f[1],WritableSize:f[2]})
 	}
-	if len(ids)==0{return result,nil}
-	args:=[]string{"inspect","--type","container","--format",storageContainerInspectFormat}
-	out,err=run(ctx,append(args,ids...)...);if err!=nil{return nil,err}
-	inspections,err:=storageLines(out);if err!=nil||len(inspections)!=len(ids){return nil,errors.New("incomplete Docker container inspection")}
+	if len(ids)==0{return result,true,nil}
+	args:=[]string{"inspect","--type","container","--format",storageContainerBaseInspectFormat}
+	out,err=run(ctx,append(args,ids...)...);if err!=nil{return nil,false,err}
+	inspections,err:=storageLines(out);if err!=nil||len(inspections)!=len(ids){return nil,false,errors.New("incomplete Docker container inspection")}
 	byID:=map[string]int{};for i,id:=range ids{byID[id]=i}
 	seen:=map[string]bool{}
 	for _,line:=range inspections {
 		f:=strings.Split(line,"|")
-		if len(f)!=23||!storageImageID.MatchString(f[1])||(f[2]!="true"&&f[2]!="false"){return nil,errors.New("invalid Docker container inspection")}
-		i,ok:=byID[f[0]];if !ok||seen[f[0]]{return nil,errors.New("unexpected Docker container inspection")}
+		if len(f)!=5||!storageImageID.MatchString(f[1])||(f[2]!="true"&&f[2]!="false"){return nil,false,errors.New("invalid Docker container inspection")}
+		i,ok:=byID[f[0]];if !ok||seen[f[0]]{return nil,false,errors.New("unexpected Docker container inspection")}
 		seen[f[0]]=true
-		memory,e:=strconv.ParseUint(f[3],10,64);if e!=nil||memory>maxSafeMetricCounter{return nil,errors.New("invalid Docker memory limit")}
+		memory,e:=strconv.ParseUint(f[3],10,64);if e!=nil||memory>maxSafeMetricCounter{return nil,false,errors.New("invalid Docker memory limit")}
 		result[i].ImageID=f[1];result[i].Running=f[2]=="true";result[i].MemoryLimitBytes=memory;result[i].Managed=f[4]=="true"
-		parseStorageContainerDetails(&result[i],f,time.Now())
 	}
+	extendedOK:=enrichStorageContainers(ctx,run,result,ids,byID)
 	if withStats {
 		var active []string;for _,c:=range result{if c.Running{active=append(active,c.ID)}}
 		if len(active)>0 {
@@ -176,7 +176,7 @@ func storageContainers(ctx context.Context,run storageRunner, withStats bool) ([
 			}
 		}
 	}
-	return result,nil
+	return result,extendedOK,nil
 }
 
 func storageSummaries(ctx context.Context,run storageRunner) ([]storageSummary,error) {
@@ -239,12 +239,11 @@ func storageSnapshot(ctx context.Context,cfg config,run storageRunner) (nodeStor
 	// the aggregate Docker usage. Mark partial evidence explicitly; never use
 	// it to approve deletion.
 	s.CleanupInventoryComplete=true
-	s.ExtendedCleanupSupported=true
 	s.InventoryWarnings=[]string{}
 	s.Images,err=storageImages(ctx,run)
 	if err!=nil{s.Images=[]storageImage{};s.markIncomplete("images: "+err.Error())}
-	s.Containers,err=storageContainers(ctx,run,true)
-	if err!=nil{s.Containers=[]storageContainer{};s.markIncomplete("containers: "+err.Error())}
+	s.Containers,s.ExtendedCleanupSupported,err=storageContainers(ctx,run,true)
+	if err!=nil{s.Containers=[]storageContainer{};s.markIncomplete("containers: "+err.Error())}else if !s.ExtendedCleanupSupported{s.InventoryWarnings=append(s.InventoryWarnings,"extended container evidence unavailable; extended cleanup is blocked")}
 	s.Volumes=[]storageVolume{}
 	if out,e:=run(ctx,"system","df","--verbose");e==nil{
 		s.Volumes=parseStorageVolumes(out)
@@ -308,7 +307,8 @@ func applyNodeStorage(ctx context.Context,cfg config,cmd nodeStorageCommand,run 
 	// Caller holds runtimeMu; any concurrent deployment, rollback or runtime
 	// mutation is rejected. Reinspect before the first removal; never force rm.
 	images,err:=storageImages(ctx,run);if err!=nil{return nil,err}
-	containers,err:=storageContainers(ctx,run,false);if err!=nil{return nil,err}
+	containers,extendedOK,err:=storageContainers(ctx,run,false);if err!=nil{return nil,err}
+	if !extendedOK&&(len(cmd.PlatformCandidates)>0||len(cmd.BuildCandidates)>0){return nil,errors.New("extended container evidence unavailable")}
 	protected,err:=storageProtected(cfg);if err!=nil{return nil,err}
 	if len(cmd.Candidates)+len(cmd.PlatformCandidates)+len(cmd.BuildCandidates)>64{return nil,errors.New("too many cleanup candidates")}
 	if err=safeStorageCandidates(cmd.Candidates,images,containers,protected);err!=nil{return nil,err}

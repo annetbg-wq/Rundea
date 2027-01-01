@@ -47,7 +47,7 @@ func storagePlatformMetadata(ctx context.Context, run storageRunner, images []st
 		}
 	}
 	if len(ids) == 0 { return }
-	out, err := run(ctx, append([]string{"image", "inspect", "--format", "{{.Id}}|{{.Created}}|{{index .Config.Labels \"org.opencontainers.image.revision\"}}"}, ids...)...)
+	out, err := run(ctx, append([]string{"image", "inspect", "--format", "{{.Id}}|{{.Created}}|{{with index .Config \"Labels\"}}{{index . \"org.opencontainers.image.revision\"}}{{end}}"}, ids...)...)
 	if err != nil { return }
 	rows, err := storageLines(out)
 	if err != nil || len(rows)!=len(ids) { return }
@@ -118,7 +118,35 @@ func platformStorageCandidates(images []storageImage, containers []storageContai
 // command lines, environment variables, mount paths or arbitrary labels.
 // The fingerprint is only emitted for exited, unlabelled, mount-free,
 // non-restarting containers whose configured image is the exact image ID.
-const storageContainerInspectFormat = `{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.Memory}}|{{index .Config.Labels "rundea.managed"}}|{{.State.Status}}|{{.State.ExitCode}}|{{.Created}}|{{.State.FinishedAt}}|{{.HostConfig.RestartPolicy.Name}}|{{if .Mounts}}{{len .Mounts}}{{else}}0{{end}}|{{if .HostConfig.Binds}}{{len .HostConfig.Binds}}{{else}}0{{end}}|{{if .HostConfig.VolumesFrom}}{{len .HostConfig.VolumesFrom}}{{else}}0{{end}}|{{if .Config.Labels}}{{len .Config.Labels}}{{else}}0{{end}}|{{if .HostConfig.PortBindings}}{{len .HostConfig.PortBindings}}{{else}}0{{end}}|{{.Config.Image}}|{{.HostConfig.Privileged}}|{{.HostConfig.NetworkMode}}|{{.RestartCount}}|{{if .Config.Volumes}}{{len .Config.Volumes}}{{else}}0{{end}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}`
+const storageContainerBaseInspectFormat = `{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.Memory}}|{{index .Config.Labels "rundea.managed"}}`
+
+const storageContainerInspectFormat = `{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.Memory}}|{{with index .Config "Labels"}}{{index . "rundea.managed"}}{{end}}|{{.State.Status}}|{{.State.ExitCode}}|{{.Created}}|{{.State.FinishedAt}}|{{.HostConfig.RestartPolicy.Name}}|{{if .Mounts}}{{len .Mounts}}{{else}}0{{end}}|{{with index .HostConfig "Binds"}}{{len .}}{{else}}0{{end}}|{{with index .HostConfig "VolumesFrom"}}{{len .}}{{else}}0{{end}}|{{with index .Config "Labels"}}{{len .}}{{else}}0{{end}}|{{with index .HostConfig "PortBindings"}}{{len .}}{{else}}0{{end}}|{{.Config.Image}}|{{.HostConfig.Privileged}}|{{.HostConfig.NetworkMode}}|{{.RestartCount}}|{{with index .Config "Volumes"}}{{len .}}{{else}}0{{end}}|{{with index .Config "Labels"}}{{index . "com.docker.compose.project"}}{{end}}|{{with index .Config "Labels"}}{{index . "com.docker.compose.service"}}{{end}}|{{with index .State "Health"}}{{index . "Status"}}{{end}}`
+
+// Extended evidence is optional for the original diagnostic/cleanup path.
+// Never replace a valid base inventory with incomplete extended metadata.
+func enrichStorageContainers(ctx context.Context, run storageRunner, containers []storageContainer, ids []string, byID map[string]int) bool {
+	out, err := run(ctx, append([]string{"inspect","--type","container","--format",storageContainerInspectFormat}, ids...)...)
+	if err != nil { return false }
+	lines, err := storageLines(out)
+	if err != nil || len(lines) != len(ids) { return false }
+	updated := append([]storageContainer{}, containers...)
+	seen := map[string]bool{}
+	now := time.Now()
+	for _, line := range lines {
+		f := strings.Split(line, "|")
+		if len(f) != 23 { return false }
+		i, ok := byID[f[0]]
+		if !ok || seen[f[0]] { return false }
+		seen[f[0]] = true
+		c := &updated[i]
+		memory, err := strconv.ParseUint(f[3],10,64)
+		if err != nil || c.ID != f[0] || c.ImageID != f[1] || strconv.FormatBool(c.Running) != f[2] ||
+			c.MemoryLimitBytes != memory || c.Managed != (f[4]=="true") { return false }
+		parseStorageContainerDetails(c,f,now)
+	}
+	copy(containers,updated)
+	return true
+}
 
 func parseStorageContainerDetails(c *storageContainer, f []string, now time.Time) {
 	if len(f)!=23{return}

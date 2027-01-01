@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -62,4 +63,22 @@ func TestBuildResidueFingerprintProtectsRuntimeAndMounts(t *testing.T) {
 	fields[2]="true"
 	run:=func(_ context.Context,args ...string)(string,error){return strings.Join(fields,"|"),nil}
 	if recheckStorageBuildCandidate(context.Background(),run,candidate){t.Fatal("running container accepted")}
+}
+
+func TestExtendedStorageUnavailablePreservesOriginalInventory(t *testing.T) {
+	id:=strings.Repeat("1",64)
+	image:="sha256:"+strings.Repeat("2",64)
+	run:=func(_ context.Context,args ...string)(string,error){
+		switch args[0] {
+		case "ps": return id+"|test|1MB",nil
+		case "inspect":
+			if args[4]==storageContainerBaseInspectFormat {return id+"|"+image+"|true|0|true",nil}
+			return "",errors.New("optional Docker inspect data unavailable")
+		default: return "",errors.New("unexpected Docker command")
+		}
+	}
+	got,extendedOK,err:=storageContainers(context.Background(),run,false)
+	if err!=nil||extendedOK||len(got)!=1||got[0].ImageID!=image||!got[0].Running||!got[0].Managed||got[0].BuildResidue!=nil||got[0].PlatformRole!="" {
+		t.Fatalf("base inventory not preserved: %v %v %v",got,extendedOK,err)
+	}
 }
